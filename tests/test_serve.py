@@ -6670,3 +6670,20 @@ def test_nav_links_have_accessible_names():
     assert rendered.count("class='navlink") == len(serve.NAV_ITEMS)
     for _key, _href, label, _path in serve.NAV_ITEMS:
         assert f"aria-label='{label}'" in rendered
+
+
+def test_every_dashboard_page_starts_with_a_skip_link_to_main():
+    pages = [
+        serve.page("test", "<p>x</p>").decode(),
+        serve.render_loop_fullscreen(
+            {"repo": "r", "machine": "m"}, "tail", 25, ""
+        ).decode(),
+    ]
+    for rendered in pages:
+        body = rendered.split("<body>", 1)[1]
+        assert body.startswith("<a class=skip-link href='#main'>Skip to content</a>")
+        assert "<main id=main tabindex=-1" in rendered
+    # A focused link sits in flow, so it cannot cover the brand or any control.
+    assert ".skip-link:focus{position:static" in serve.CSS
+    # Enter moves focus to main, so main must show a focus ring for keyboard users.
+    assert "main:focus-visible{outline:2px solid" in serve.CSS

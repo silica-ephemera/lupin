@@ -1119,6 +1119,341 @@ def test_start_loop_refuses_a_running_loop_and_replaces_an_idle_one(
         assert "already running" in message
 
 
+def _active_worker_harness(
+    monkeypatch, tmp_path: Path, make_checkout, *, workspaces=(), agents=(), herdr_error=None,
+    server_running=True, workspace_id="workspace-1", state="running", extra=None,
+):
+    """A saved loop whose worker unit is still active. Return (launches, unit).
+
+    The real start_loop, loop_state and listing helpers run. Only Herdr's JSON
+    replies, systemd and the worker start are faked.
+    """
+    state_dir = tmp_path / "state"
+    code_dir = tmp_path / "code"
+    make_checkout(code_dir / "widgets")
+    monkeypatch.setattr(loop_runtime, "STATE_DIR", state_dir)
+    monkeypatch.setattr(loop_runtime, "LOOPS_DIR", state_dir / "herdr-loops")
+    monkeypatch.setattr(loop_runtime, "REPOS_FILE", state_dir / "repos")
+    monkeypatch.setattr(loop_runtime, "CODE_DIR", code_dir)
+    monkeypatch.setattr(loop_runtime, "enabled_repos", lambda: {})
+    monkeypatch.setattr(
+        loop_runtime, "_session_info",
+        lambda session: {"name": session, "running": session == loop_runtime.SESSION_NAME},
+    )
+    unit = {"active": True, "stops": 0}
+
+    def run(argv, **kwargs):
+        if "systemctl" not in argv:
+            return 1, "no session"
+        if "stop" in argv:
+            unit.update(active=False, stops=unit["stops"] + 1)
+            return 0, ""
+        if "--quiet" in argv:
+            return (0 if unit["active"] else 3), ""
+        return 0, "active" if unit["active"] else "inactive"
+
+    monkeypatch.setattr(loop_runtime, "_run", run)
+    real_herdr_json = loop_runtime._herdr_json
+
+    def herdr_json(session, *args, **kwargs):
+        if herdr_error:
+            raise loop_runtime.HerdrError(herdr_error)
+        if args == ("status", "server", "--json"):
+            return {"running": server_running}
+        if args == ("workspace", "list"):
+            return {"workspaces": list(workspaces)}
+        if args == ("agent", "list"):
+            return {"agents": list(agents)}
+        if args == ("pane", "list"):
+            return {"panes": []}
+        return real_herdr_json(session, *args, **kwargs)
+
+    monkeypatch.setattr(loop_runtime, "_herdr_json", herdr_json)
+    loop_runtime._write_metadata("widgets", {
+        "version": 1,
+        "repo": "widgets",
+        "platform": "omp",
+        "session": loop_runtime.SESSION_NAME,
+        "state": state,
+        "started_at": "2025-01-02T03:04:05Z",
+        "workspace_id": workspace_id,
+        "pane_id": "pane-1",
+        **(extra or {}),
+    })
+    launches = []
+
+    def systemd_run(*args, **kwargs):
+        launches.append(args)
+        loop_runtime._set_loop_state("widgets", loop_runtime._read_metadata("widgets"), "running")
+        return 0, ""
+
+    monkeypatch.setattr(loop_runtime, "_systemd_run", systemd_run)
+    return launches, unit
+
+
+def test_start_loop_clears_a_stuck_worker_through_loop_state(monkeypatch, tmp_path: Path, make_checkout):
+    # The real start path runs loop_state first. It marks a running loop needs_attention.
+    launches, unit = _active_worker_harness(monkeypatch, tmp_path, make_checkout, workspaces=[])
+
+    started, message = loop_runtime.start_loop("widgets", platform="omp")
+
+    assert started, message
+    assert unit["stops"] == 1
+    assert len(launches) == 1
+
+
+def test_start_loop_clears_a_worker_its_monitor_marked_workspace_missing(monkeypatch, tmp_path: Path, make_checkout):
+    # The real monitor finds no workspace and saves needs_attention. Start must then clear it.
+    launches, unit = _active_worker_harness(monkeypatch, tmp_path, make_checkout, workspaces=[])
+    monkeypatch.setattr(loop_runtime, "_server_running", lambda session: True)
+    monkeypatch.setattr(loop_runtime, "_ensure_server", lambda *args, **kwargs: None)
+
+    with pytest.raises(loop_runtime.LoopError, match="workspace"):
+        loop_runtime._monitor_loop("widgets", "omp", loop_runtime.SESSION_NAME, "prompt.md", False)
+    saved = loop_runtime._read_metadata("widgets")
+    assert saved["state"] == "needs_attention"
+    assert saved["reason"] == "workspace_missing"
+
+    started, message = loop_runtime.start_loop("widgets", platform="omp")
+
+    assert started, message
+    assert unit["stops"] == 1
+    assert len(launches) == 1
+
+
+_OPEN_WORKSPACE = {"id": "workspace-1", "root_pane": {"pane_id": "pane-1", "workspace_id": "workspace-1"}}
+
+
+@pytest.mark.parametrize(
+    "options, tail",
+    [
+        (
+            {"workspaces": [_OPEN_WORKSPACE]},
+            "Herdr still lists workspace workspace-1 with no agent. Run: lupin stop widgets --force",
+        ),
+        (
+            {"workspaces": [_OPEN_WORKSPACE], "agents": [{"workspace_id": "workspace-1"}]},
+            "Herdr still lists an agent in workspace workspace-1. Run: lupin stop widgets",
+        ),
+        (
+            {"agents": [{"name": "lupin-widgets", "workspace_id": "workspace-9"}]},
+            "Herdr still lists an agent that may belong to widgets. Run: lupin stop widgets",
+        ),
+        (
+            {"herdr_error": "Herdr is down"},
+            "Herdr did not answer (Herdr is down), so the worker was not stopped. "
+            "Once Herdr answers, run: lupin stop widgets --force",
+        ),
+        (
+            {"server_running": False},
+            "Herdr server lupin-loops is not running, so the pane cannot be checked. "
+            "Start Herdr, then run: lupin stop widgets --force",
+        ),
+        (
+            {"workspace_id": None},
+            "No Herdr workspace is saved for widgets, so its pane cannot be checked. "
+            "Run: lupin stop widgets --force",
+        ),
+    ],
+)
+def test_start_loop_keeps_a_stuck_worker_and_names_the_fix(monkeypatch, tmp_path: Path, make_checkout, options, tail):
+    launches, unit = _active_worker_harness(monkeypatch, tmp_path, make_checkout, **options)
+
+    started, message = loop_runtime.start_loop("widgets", platform="omp")
+
+    assert not started
+    assert message.startswith("skip widgets: Lupin loop is already active. ")
+    assert message.endswith(tail)
+    assert unit["stops"] == 0
+    assert launches == []
+
+
+def test_start_loop_keeps_a_worker_when_a_loop_agent_runs_in_its_worktree(monkeypatch, tmp_path: Path, make_checkout):
+    worktree = tmp_path / "state" / "worktrees" / "widgets" / "run-1"
+    agent = {"name": "lupin-loop", "workspace_id": "workspace-9", "cwd": str(worktree)}
+    launches, unit = _active_worker_harness(monkeypatch, tmp_path, make_checkout, agents=[agent])
+
+    started, message = loop_runtime.start_loop("widgets", platform="omp")
+
+    assert not started
+    assert message.endswith("Herdr still lists an agent that may belong to widgets. Run: lupin stop widgets")
+    assert unit["stops"] == 0
+    assert launches == []
+
+
+def test_start_loop_clears_a_worker_when_only_other_agents_are_listed(monkeypatch, tmp_path: Path, make_checkout):
+    other_loop = {
+        "name": loop_runtime.agent_name("gadgets"), "workspace_id": "workspace-9",
+        "cwd": str(tmp_path / "state" / "worktrees" / "gadgets" / "run-1"),
+    }
+    user_agent = {"name": "claude", "workspace_id": "workspace-8", "cwd": "/somewhere/else"}
+    launches, unit = _active_worker_harness(
+        monkeypatch, tmp_path, make_checkout, agents=[other_loop, user_agent],
+    )
+
+    started, message = loop_runtime.start_loop("widgets", platform="omp")
+
+    assert started, message
+    assert unit["stops"] == 1
+    assert len(launches) == 1
+
+
+@pytest.mark.parametrize("linked", ["state_dir", "agent_cwd"])
+def test_may_belong_to_loop_resolves_symlinked_paths(monkeypatch, tmp_path: Path, linked):
+    real = tmp_path / "real"
+    alias = tmp_path / "alias"
+    alias.symlink_to(real, target_is_directory=True)
+    state_dir, cwd_root = (alias, real) if linked == "state_dir" else (real, alias)
+    monkeypatch.setattr(loop_runtime, "STATE_DIR", state_dir)
+    agent = {"name": "claude", "cwd": str(cwd_root / "worktrees" / "widgets" / "run-1")}
+
+    assert loop_runtime._may_belong_to_loop(agent, "widgets")
+
+
+def test_may_belong_to_loop_checks_the_foreground_directory(monkeypatch, tmp_path: Path):
+    monkeypatch.setattr(loop_runtime, "STATE_DIR", tmp_path / "state")
+    agent = {
+        "name": "claude",
+        "cwd": str(tmp_path / "checkout" / "widgets"),
+        "foreground_cwd": str(tmp_path / "state" / "worktrees" / "widgets" / "run-1"),
+    }
+
+    assert loop_runtime._may_belong_to_loop(agent, "widgets")
+
+
+@pytest.mark.parametrize("name", [loop_runtime.AGENT_NAME, loop_runtime.agent_name("widgets")])
+def test_may_belong_to_loop_counts_this_loops_name_outside_worktrees(monkeypatch, tmp_path: Path, name):
+    monkeypatch.setattr(loop_runtime, "STATE_DIR", tmp_path / "state")
+    agent = {"name": name, "cwd": str(tmp_path / "checkout" / "widgets")}
+
+    assert loop_runtime._may_belong_to_loop(agent, "widgets")
+
+
+@pytest.mark.parametrize(
+    "state, extra, expected",
+    [
+        ("needs_attention", {"reason": "quota_handoff_waiting"}, "Lupin state is needs_attention (quota_handoff_waiting)"),
+        ("needs_attention", {"reason": "loop_slot_full"}, "Lupin state is needs_attention (loop_slot_full)"),
+        (
+            "needs_attention",
+            {"reason": "workspace_missing", "quota_handoff": {"state": "resumable"}},
+            "Lupin state is needs_attention (workspace_missing)",
+        ),
+        ("running", {"quota_handoff": {"state": "resumable"}}, "Lupin state is running (no reason)"),
+    ],
+)
+def test_start_loop_keeps_a_worker_the_monitor_is_waiting_on(monkeypatch, tmp_path: Path, make_checkout, state, extra, expected):
+    launches, unit = _active_worker_harness(
+        monkeypatch, tmp_path, make_checkout, workspaces=[], state=state, extra=extra,
+    )
+
+    started, message = loop_runtime.start_loop("widgets", platform="omp")
+
+    assert not started
+    assert message.startswith("skip widgets: Lupin loop is already active. " + expected)
+    assert "lupin loops widgets" in message
+    assert "To stop it: lupin stop widgets" in message
+    assert unit["stops"] == 0
+    assert launches == []
+
+
+@pytest.mark.parametrize("busy_list", ["workspace", "agent"])
+def test_start_loop_keeps_a_worker_when_a_herdr_list_has_no_list_key(monkeypatch, tmp_path: Path, make_checkout, busy_list):
+    launches, unit = _active_worker_harness(monkeypatch, tmp_path, make_checkout, workspaces=[])
+    listing = ("workspace", "list") if busy_list == "workspace" else ("agent", "list")
+    fake_herdr_json = loop_runtime._herdr_json
+
+    def busy_reply(session, *args, **kwargs):
+        if args == listing:
+            return {"type": "error", "message": "busy"}
+        return fake_herdr_json(session, *args, **kwargs)
+
+    monkeypatch.setattr(loop_runtime, "_herdr_json", busy_reply)
+
+    started, message = loop_runtime.start_loop("widgets", platform="omp")
+
+    assert not started
+    assert "Herdr did not answer" in message
+    assert unit["stops"] == 0
+    assert launches == []
+
+
+def test_start_loop_reports_a_busy_herdr_as_no_answer_not_as_a_stopped_server(monkeypatch, tmp_path: Path, make_checkout):
+    launches, unit = _active_worker_harness(
+        monkeypatch, tmp_path, make_checkout, workspaces=[], herdr_error="Herdr timed out",
+    )
+
+    started, message = loop_runtime.start_loop("widgets", platform="omp")
+
+    assert not started
+    assert "Herdr did not answer (Herdr timed out)" in message
+    assert "not running" not in message
+    assert unit["stops"] == 0
+
+
+def test_herdr_listings_keep_an_error_reply_as_no_rows(monkeypatch):
+    # The monitor, peek and loop listings read these helpers. A busy reply stays an empty list.
+    busy = '{"result": {"type": "error", "message": "busy"}}'
+    monkeypatch.setattr(loop_runtime, "_herdr", lambda session, *args, **kwargs: busy)
+
+    assert loop_runtime._workspaces("lupin-loops") == []
+    assert loop_runtime._agents("lupin-loops") == []
+
+
+@pytest.mark.parametrize(
+    "helper, error",
+    [
+        ("_find_workspace", loop_runtime.HerdrError("Herdr is busy")),
+        ("_start_server_for_read", loop_runtime.LoopError("could not start Herdr server")),
+    ],
+)
+def test_stop_force_stops_the_unit_when_herdr_cannot_be_read(monkeypatch, tmp_path: Path, helper, error):
+    _stop_harness(monkeypatch, tmp_path, agent=None)
+
+    def unreadable(*args):
+        raise error
+
+    monkeypatch.setattr(loop_runtime, helper, unreadable)
+    commands = []
+
+    def run(argv, **kwargs):
+        commands.append(argv)
+        return (0, "active") if "is-active" in argv else (0, "")
+
+    monkeypatch.setattr(loop_runtime, "_run", run)
+
+    result = loop_runtime.stop_loop("widgets", force=True)
+
+    assert any("stop" in argv for argv in commands)
+    assert result.startswith("stopped widgets")
+    assert f"Herdr could not be read ({error})" in result
+
+
+def test_stop_without_force_still_raises_when_herdr_cannot_be_read(monkeypatch, tmp_path: Path):
+    _stop_harness(monkeypatch, tmp_path, agent=None)
+
+    def busy(*args):
+        raise loop_runtime.HerdrError("Herdr is busy")
+
+    monkeypatch.setattr(loop_runtime, "_find_workspace", busy)
+
+    with pytest.raises(loop_runtime.HerdrError, match="Herdr is busy"):
+        loop_runtime.stop_loop("widgets")
+
+
+def test_stop_without_force_raises_when_a_legacy_session_cannot_be_listed(monkeypatch, tmp_path: Path):
+    _stop_harness(monkeypatch, tmp_path, agent=None)
+
+    def busy(session):
+        raise loop_runtime.HerdrError("Herdr is busy")
+
+    monkeypatch.setattr(loop_runtime, "_workspaces", busy)
+
+    with pytest.raises(loop_runtime.HerdrError, match="Herdr is busy"):
+        loop_runtime.stop_loop("widgets")
+
+
+
 def test_send_loop_types_the_text_then_presses_enter(monkeypatch):
     calls = []
     monkeypatch.setattr(loop_runtime, "_read_metadata", lambda repo: {"session": "lupin-widgets-abc123"})

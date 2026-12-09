@@ -301,7 +301,19 @@ the session running. The loops on a machine share the server's memory. A
 finished workspace stays open for review and blocks another run until you
 stop it. `needs_attention` means the workspace needs review. If Herdr cannot
 provide state, Lupin reports `unknown`. Both states block a new run until
-resolved.
+resolved. An active worker unit also blocks a new run. Lupin stops the unit only
+when all of these are true:
+- The loop state is `running`, or `needs_attention` with reason `workspace_missing`.
+- No quota handoff is open.
+- Herdr answers, and its server runs.
+- Herdr lists no workspace with the saved workspace ID.
+- Herdr lists no agent that may belong to the loop. An agent may belong when its
+  name is `lupin-loop` or this repo's loop name, wherever it runs. An agent may
+  also belong when its working directory or foreground directory is under the
+  repo's worktree folder. Paths are resolved, so symlinks count. An agent with no
+  directory may belong when its name starts with `lupin-`.
+
+Otherwise the skip message gives the reason and the command to run.
 
 `run`, `stop`, `peek`, `schedule`, `pause`, and `resume` can target any fleet
 machine. Local actions run through Lupin. Remote actions use the signed Redis
@@ -318,8 +330,12 @@ workspace, and stops the worker. Then it removes the run's worktree and branch
 if git allows it (see "State"). If the wait ends first, `stop` continues and
 says so. If Herdr cannot send the request, `stop` closes nothing and exits
 non-zero. One cause is an agent that waits for an answer. Use `--force` to stop
-at once, without a handoff. A remote `stop` can take longer than `--wait`. Then
-it exits with code 4. The dashboard Stop button always uses `--force`.
+at once, without a handoff. If Herdr cannot be read, `--force` stops only the
+worker. Lupin keeps the worktree, branch, workspace ID, and pane ID, and saves
+`needs_attention`. A new run stays blocked. After Herdr answers, run `stop`
+again to close the workspace and finish cleanup. A remote `stop` can take
+longer than `--wait`. Then it exits with code 4. The dashboard Stop button
+always uses `--force`.
 
 `attach` never uses the queue. It opens Herdr here, or connects to the remote
 Herdr server over SSH. `--print` shows the command instead of running it. Remote

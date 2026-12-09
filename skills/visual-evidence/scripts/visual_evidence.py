@@ -278,7 +278,11 @@ def write_text(folder, name, text):
     return name
 
 
-def caption_draw(font, name, size, x, y, colour=CAPTION_INK):
+def caption_draw(font, name, size, x, y, colour=None):
+    """Return a drawtext filter for the text in file name. colour None means the caption ink of the theme now set."""
+    if colour is None:
+        colour = CAPTION_INK
+    # expansion=none: % and \ in the text are plain characters, not drawtext escapes.
     return (
         f"drawtext={font_option(font)}:textfile={name}:x={x}:y={y}:expansion=none:"
         f"fontsize={size}:fontcolor={colour}:line_spacing={LINE_GAP}"

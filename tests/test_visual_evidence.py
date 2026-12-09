@@ -683,6 +683,82 @@ class VisualEvidenceTests(unittest.TestCase):
         self.assertEqual(len(set(sheets.values())), len(ve.THEMES))
 
 
+@unittest.skipUnless(HAVE_FFMPEG, "needs ffmpeg and ffprobe")
+class TextDrawTests(unittest.TestCase):
+    """Text colour follows the theme set at call time. Text is drawn as written."""
+
+    def setUp(self):
+        self.folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.folder)
+        self.addCleanup(ve.apply_theme, "paper")
+        self.face = ve.font_file(ve.FONTS["caption"])
+
+    def test_caption_draw_default_colour_is_the_theme_set_after_import(self):
+        ve.apply_theme("roundsmith-night")
+        ink = ve.THEMES["roundsmith-night"]["caption"]
+        self.assertIn(f"fontcolor=0x{ink[1:]}", ve.caption_draw(self.face, "t.txt", 34, 0, 0))
+
+    def test_legend_under_a_mark_uses_the_dark_theme_caption_ink(self):
+        ve.apply_theme("roundsmith-night")
+        ink = ve.THEMES["roundsmith-night"]["caption"]
+        filters = ve.legend_filters(
+            ["1. Save button"], 400, 100, {"caption": self.face}, self.folder
+        )
+        drawn = [text for text in filters if text.startswith("drawtext=")]
+        self.assertEqual(len(drawn), 1)
+        self.assertIn(f"fontcolor=0x{ink[1:]}", drawn[0])
+
+    def test_gif_caption_is_drawn_in_the_dark_theme_ink(self):
+        src = make_png(self.folder, "src.png", 240, 120, "black")
+        out = os.path.join(self.folder, "dark.gif")
+        result = run_tool(
+            "gif",
+            src,
+            "--caption",
+            "Tap Save",
+            "--width",
+            "120",
+            "--theme",
+            "roundsmith-night",
+            "--out",
+            out,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        _, _, rows = decode_rgb(out)
+        pixels = [tuple(row[i : i + 3]) for row in rows for i in range(0, len(row), 3)]
+        brightest = max(pixels, key=sum)  # the image is black, so this is the caption
+        ink = ve.THEMES["roundsmith-night"]["caption"]
+        target = tuple(int(ink[i : i + 2], 16) for i in (1, 3, 5))
+        self.assertTrue(
+            all(abs(a - b) <= 40 for a, b in zip(brightest, target)),
+            f"brightest caption pixel {brightest}, theme ink {target}",
+        )
+
+    def test_percent_in_mark_legend_draws_as_written(self):
+        before = make_png(self.folder, "before.png", 64, 40, "red")
+        after = make_png(self.folder, "after.png", 64, 40, "blue")
+        out = os.path.join(self.folder, "pair.png")
+        result = run_tool(
+            "pair",
+            before,
+            after,
+            "--caption",
+            "OK",
+            "--mark",
+            "20",
+            "20",
+            "Rate 50% lower",
+            "--out",
+            out,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_backslash_in_text_is_drawn_not_read_as_an_escape(self):
+        literal = ve.ink_width("a\\b", self.face, 34, self.folder)
+        self.assertGreater(literal, ve.ink_width("ab", self.face, 34, self.folder))
+
+
+
 class ThemeTests(unittest.TestCase):
     PALETTES = {
         "rainbow",

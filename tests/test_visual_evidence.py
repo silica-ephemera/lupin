@@ -1,11 +1,14 @@
-"""Tests for the visual-evidence skill scripts.
+"""Tests for the visual-evidence skill scripts, and owner-asks.py.
 
 The ffmpeg tests skip without ffmpeg and ffprobe. The render tests skip
 without node.
 """
 
+import contextlib
 import base64
 import importlib.util
+import io
+import json
 import math
 import os
 import shutil
@@ -18,9 +21,11 @@ import zlib
 import zipfile
 
 from pathlib import Path
+from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "visual-evidence" / "scripts"
 TOOL = SCRIPTS / "visual_evidence.py"
+OWNER_ASKS = Path(__file__).resolve().parents[1] / "skills" / "delegation-loop" / "scripts" / "owner-asks.py"
 RENDER = SCRIPTS / "render_stl.mjs"
 PR_CHECK = SCRIPTS / "pr-evidence-check.sh"
 WHITE = b"\xff\xff\xff"
@@ -1475,6 +1480,237 @@ class PdfTests(unittest.TestCase):
         self.assertIn("different page counts", result.stderr)
 
 
+oa_spec = importlib.util.spec_from_file_location("owner_asks", OWNER_ASKS)
+oa = importlib.util.module_from_spec(oa_spec)
+oa_spec.loader.exec_module(oa)
+
+APPROVAL = {
+    "id": 1,
+    "state": "APPROVED",
+    "submitted_at": "2026-01-02T00:00:00Z",
+    "body": "Looks good.",
+    "user": {"login": "reviewer", "type": "User"},
+}
+
+
+def note(i, when, body, login="stranger", bot=False):
+    return {
+        "id": i,
+        "created_at": when,
+        "body": body,
+        "user": {"login": login, "type": "Bot" if bot else "User"},
+    }
+
+
+HEAD_SHA = "4d66694e7abe20ef096d0ab39743fa9f71c6ca12"
+OLD_SHA = "5756fecc5b509e0c455780845ee912311ec71c2b"
+
+
+def verdict_body(sha, number=1, repo="octo/repo"):
+    return f"Round 2. LEVEL: size-m. Target: {repo} PR #{number} at {sha}. Diff: +1 lines, -1 lines. Verdict: Ship."
+
+
+def review_from(login, when, body, commit_id, rid=6):
+    return dict(APPROVAL, id=rid, state="COMMENTED", submitted_at=when, body=body, commit_id=commit_id,
+                user={"login": login, "type": "User"})
+
+
+class OwnerAsksTests(unittest.TestCase):
+    """owner-asks.py: a comment after the first approval is open until a Loop: comment cites it."""
+
+    REPO = "octo/repo"
+
+    def check(self, reviews, comments):
+        data = {
+            f"repos/{self.REPO}/pulls/1/reviews": reviews,
+            f"repos/{self.REPO}/issues/1/comments": comments,
+            f"repos/{self.REPO}/pulls/1/comments": [],
+        }
+
+        def fake_run(argv, capture_output=None, text=None, env=None):
+            body = [{"number": 1, "isDraft": False}] if argv[1] == "pr" else data[argv[-1]]
+            return subprocess.CompletedProcess(argv, 0, json.dumps(body), "")
+
+        out = io.StringIO()
+        with mock.patch.object(oa.subprocess, "run", fake_run), contextlib.redirect_stdout(out):
+            code = oa.main(["--repo", self.REPO, "--owner", "owner"])
+        return code, out.getvalue()
+
+    def test_comment_after_approval_is_open_until_a_loop_comment_cites_it(self):
+        comments = [
+            note(20, "2026-01-01T00:00:00Z", "old note"),
+            note(21, "2026-01-03T00:00:00Z", "please also fix X"),
+            note(22, "2026-01-03T00:00:00Z", "linked", login="linear-code[bot]", bot=True),
+        ]
+        code, out = self.check([APPROVAL], comments)
+        self.assertEqual(code, 1)
+        self.assertIn("UNANSWERED #1 comment 21", out)
+        self.assertNotIn("comment 20", out)
+        self.assertNotIn("comment 22", out)
+        self.assertIn("bot comments skipped: 1", out)
+
+        comments.append(note(23, "2026-01-04T00:00:00Z", "Loop: fixed in 1234abc for 21", login="gracecraft-ro"))
+        code, out = self.check([APPROVAL], comments)
+        self.assertEqual(code, 0)
+        self.assertNotIn("UNANSWERED", out)
+
+    def test_blank_approval_does_not_hide_an_earlier_ask(self):
+        blank = dict(APPROVAL, id=2, submitted_at="2026-01-02T05:00:00Z", body="")
+        code, out = self.check([APPROVAL, blank], [note(21, "2026-01-03T00:00:00Z", "please also fix X")])
+        self.assertEqual(code, 1)
+        self.assertIn("UNANSWERED #1 comment 21", out)
+
+    def test_changes_request_does_not_hide_an_earlier_ask(self):
+        changes = dict(APPROVAL, id=3, state="CHANGES_REQUESTED", submitted_at="2026-01-04T00:00:00Z", body="Fix X.")
+        code, out = self.check([APPROVAL, changes], [note(21, "2026-01-03T00:00:00Z", "please also fix X")])
+        self.assertEqual(code, 1)
+        self.assertIn("UNANSWERED #1 comment 21", out)
+
+    def test_later_approval_does_not_close_an_open_ask(self):
+        newer = dict(APPROVAL, id=4, submitted_at="2026-01-05T00:00:00Z", body="Still good.")
+        code, out = self.check([APPROVAL, newer], [note(21, "2026-01-03T00:00:00Z", "please also fix X")])
+        self.assertEqual(code, 1)
+        self.assertIn("UNANSWERED #1 comment 21", out)
+
+    def test_dismissed_approval_sets_the_baseline(self):
+        dismissed = dict(APPROVAL, state="DISMISSED")
+        code, out = self.check([dismissed], [note(21, "2026-01-03T00:00:00Z", "please also fix X")])
+        self.assertEqual(code, 1)
+        self.assertIn("UNANSWERED #1 comment 21", out)
+
+    def test_dismissed_then_reapproved_keeps_the_earlier_baseline(self):
+        dismissed = dict(APPROVAL, state="DISMISSED")
+        newer = dict(APPROVAL, id=5, submitted_at="2026-01-05T00:00:00Z", body="Still good.")
+        code, out = self.check([dismissed, newer], [note(21, "2026-01-03T00:00:00Z", "please also fix X")])
+        self.assertEqual(code, 1)
+        self.assertIn("UNANSWERED #1 comment 21", out)
+
+    def test_full_verdict_header_for_this_head_is_not_an_ask(self):
+        review = review_from("stranger", "2026-01-03T00:00:00Z", verdict_body(HEAD_SHA), HEAD_SHA)
+        code, out = self.check([APPROVAL, review], [])
+        self.assertEqual(code, 0)
+        self.assertNotIn("UNANSWERED", out)
+
+    def test_owner_round_review_after_approval_is_an_ask(self):
+        review = review_from("owner", "2026-01-03T00:00:00Z", "Round 2. LEVEL: size-m. Please also fix X.", HEAD_SHA)
+        code, out = self.check([APPROVAL, review], [])
+        self.assertEqual(code, 1)
+        self.assertIn("UNANSWERED #1 review 6 ", out)
+        self.assertIn("(owner)", out)
+
+    def test_stranger_round_review_after_approval_is_an_ask(self):
+        review = review_from("stranger", "2026-01-03T00:00:00Z", "Round 2. LEVEL: size-m. Please also fix X.", HEAD_SHA)
+        code, out = self.check([APPROVAL, review], [])
+        self.assertEqual(code, 1)
+        self.assertIn("UNANSWERED #1 review 6 ", out)
+        self.assertIn("(after approval)", out)
+
+    def test_verdict_header_with_another_head_sha_is_an_ask(self):
+        review = review_from("stranger", "2026-01-03T00:00:00Z", verdict_body(OLD_SHA), HEAD_SHA)
+        code, out = self.check([APPROVAL, review], [])
+        self.assertEqual(code, 1)
+        self.assertIn("UNANSWERED #1 review 6 ", out)
+
+    def test_verdict_header_for_another_pr_or_repo_is_an_ask(self):
+        for body in (verdict_body(HEAD_SHA, number=2), verdict_body(HEAD_SHA, repo="other/repo")):
+            with self.subTest(body=body):
+                review = review_from("stranger", "2026-01-03T00:00:00Z", body, HEAD_SHA)
+                code, out = self.check([APPROVAL, review], [])
+                self.assertEqual(code, 1)
+                self.assertIn("UNANSWERED #1 review 6 ", out)
+
+    def test_loop_reply_must_start_at_the_first_character(self):
+        # Owner ask, then a Loop: reply with a leading newline. It does not cite the ask.
+        comments = [
+            note(21, "2026-01-03T00:00:00Z", "please also fix X", login="owner"),
+            note(22, "2026-01-04T00:00:00Z", "\nLoop: fixed in 1234abc for 21", login="gracecraft-ro"),
+        ]
+        code, out = self.check([APPROVAL], comments)
+        self.assertEqual(code, 1)
+        self.assertIn("UNANSWERED #1 comment 21 ", out)
+
+        # Before the approval, so only the owner rule can make it an ask: a leading newline is not machine text.
+        comments = [note(21, "2025-12-31T00:00:00Z", "\nLoop: please also fix X", login="owner")]
+        code, out = self.check([APPROVAL], comments)
+        self.assertEqual(code, 1)
+        self.assertIn("UNANSWERED #1 comment 21 ", out)
+
+    def test_round_text_is_an_ask_unless_it_is_a_verdict_review(self):
+        # Not a verdict: the owner's "Round 2. please ..." and a stranger's "Round 3. Please ...".
+        notes = [
+            note(21, "2026-01-03T00:00:00Z", "Round 2. please fix X", login="owner"),
+            note(22, "2026-01-03T00:00:00Z", "Round 3. Please also fix the lint in foo.py"),
+        ]
+        code, out = self.check([APPROVAL], notes)
+        self.assertEqual(code, 1)
+        self.assertIn("UNANSWERED #1 comment 21 ", out)
+        self.assertIn("UNANSWERED #1 comment 22 ", out)
+
+        # A verdict in a comment, not a review, is still an ask.
+        verdict = "Round 2. LEVEL: size-m. Target: silica-ephemera/lupin PR #1 at abc. Verdict: Not Approved."
+        code, out = self.check([APPROVAL], [note(23, "2026-01-03T00:00:00Z", verdict, login="gracecraft-ro")])
+        self.assertEqual(code, 1)
+        self.assertIn("UNANSWERED #1 comment 23 ", out)
+
+    def test_empty_token_file_stops_with_exit_2(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            token = Path(tmp) / "token"
+            token.write_text("\n")
+            result = subprocess.run(
+                [sys.executable, str(OWNER_ASKS), "--repo", self.REPO, "--owner", "owner", "--token-file", str(token)],
+                capture_output=True,
+                text=True,
+            )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("--token-file is empty", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_empty_token_path_stops_with_exit_2(self):
+        result = subprocess.run(
+            [sys.executable, str(OWNER_ASKS), "--repo", self.REPO, "--owner", "owner", "--token-file", ""],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("cannot read --token-file", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_non_utf8_token_file_stops_with_exit_2_and_prints_no_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            token = Path(tmp) / "token"
+            token.write_bytes(b"\xff\xfe\x00example")
+            result = subprocess.run(
+                [sys.executable, str(OWNER_ASKS), "--repo", self.REPO, "--owner", "owner", "--token-file", str(token)],
+                capture_output=True,
+                text=True,
+            )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("--token-file is not UTF-8 text", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertNotIn("example", result.stderr)
+
+
+class LoopCommentRuleTests(unittest.TestCase):
+    """The skill text that tells workers to start comments with `Loop:`, and that matches the checker."""
+
+    ROOT = Path(__file__).resolve().parents[1] / "skills"
+
+    def test_visual_evidence_comments_start_with_loop(self):
+        for skill in ("ship/SKILL.md", "ui-pressure-test/SKILL.md"):
+            text = (self.ROOT / skill).read_text(encoding="utf-8")
+            self.assertIn("`Loop:`", text, skill)
+            self.assertRegex(text, r"first line of the (body|file) is `Loop:`", skill)
+
+    def test_delegation_loop_verdict_sentence_matches_the_checker(self):
+        text = (self.ROOT / "delegation-loop" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn(
+            "A loop verdict is not an ask. It is a review whose first line is the full header,\n"
+            "`Round N. LEVEL: size-x. Target: OWNER/REPO PR #<this PR> at <head SHA>.`, where\n"
+            "the SHA is the review's own commit. Any other review that starts `Round N.` is an\n"
+            "ask.",
+            text,
+        )
+        self.assertIn("Only an APPROVED or DISMISSED", text.replace("\n  ", " "))
 FAKE_GH = """#!BASH
 # Stub gh for pr-evidence-check.sh. Answers from files in FAKE_GH_DIR.
 d=$FAKE_GH_DIR
@@ -1767,7 +2003,7 @@ class PrEvidenceCheckTests(unittest.TestCase):
 
 REVIEW_LINT = SCRIPTS.parents[1] / "code-review" / "scripts" / "review-lint.sh"
 REVIEW_BODY = (
-    "Round 1. LEVEL: size-s. Target: owner/repo PR #5 at abc123\n"
+    "Round 1. LEVEL: size-s. Target: owner/repo PR #5 at 4d66694e7abe20ef096d0ab39743fa9f71c6ca12.\n"
     "Summary: The change is small.\n"
     "Model: claude-haiku-5-5\n"
     "Verdict: Approved.\n"
@@ -1814,6 +2050,28 @@ class ReviewLintTests(unittest.TestCase):
         result = self.lint()
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn("FAIL visual evidence check", result.stdout)
+
+    def test_incomplete_review_header_fails(self):
+        Path(self.folder, "review.txt").write_text(
+            "APPROVED\n"
+            + REVIEW_BODY.replace(
+                "Target: owner/repo PR #5 at 4d66694e7abe20ef096d0ab39743fa9f71c6ca12.",
+                "Target:",
+            )
+        )
+        result = self.lint()
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("FAIL Round line first", result.stdout)
+
+    def test_round_line_must_be_the_first_line(self):
+        # A review with an intro line before the header passes a whole-body grep
+        # but is still an ask for owner-asks.py, which reads only line 1.
+        Path(self.folder, "review.txt").write_text(
+            "APPROVED\nintro\n" + REVIEW_BODY
+        )
+        result = self.lint()
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("FAIL Round line first", result.stdout)
 
 
 if __name__ == "__main__":

@@ -155,7 +155,7 @@ the `visual-evidence` skill. This section covers the upload steps only.
 
    `pr-evidence-check.sh` fails a comment that keeps a local path like this.
 
-3. Attach the files and post the comment:
+3. Attach the files and post the comment. The first line of the body is `Loop:`:
 
    ```sh
    gh pr comment <PR_NUMBER> --repo <owner>/<repo> \

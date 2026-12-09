@@ -6483,7 +6483,6 @@ def test_debrief_index_labels_a_quiet_debrief_as_no_summary_not_as_missing_a_dig
     assert "no summary for this period" in index_body and "no digest" not in index_body
     assert "No summary for this period." in page_body
 
-
 def test_debrief_index_feed_shows_digest_lines_and_at_most_three_pictures(tmp_path, monkeypatch, redis_port, flush_redis):
     monkeypatch.setattr(serve, "STATE_DIR", str(tmp_path))
     monkeypatch.setattr(serve.socket, "gethostname", lambda: "pihome")
@@ -6621,6 +6620,7 @@ def test_image_route_falls_back_to_github_when_redis_has_no_copy(monkeypatch, re
     handler.do_image({"id": "eba1e250-ae34-481a-9f8c-98503030f83e"})
 
     assert asked == ["eba1e250-ae34-481a-9f8c-98503030f83e"] and handler.wfile.getvalue() == b"gh-bytes"
+
 
 
 def test_debrief_index_gives_a_record_without_a_digest_a_reason_and_page_says_no_digest(tmp_path, monkeypatch, redis_port, flush_redis):

@@ -158,6 +158,21 @@ control that is scrolled out of sight.
 ## 8. Review
 
 - A visual pull request without evidence is not approved.
+- Download the pictures. Then open each one:
+
+```sh
+$SKILL/scripts/pr-evidence-check.sh --repo OWNER/REPO --fetch DIR PR
+```
+
+- A private attachment link answers `404` without a login. This does not mean
+  the picture is broken. Do not judge it with plain `curl`.
+- In the review, write one line for each picture. Say what it shows.
+- Do not approve when you did not see each picture.
+- OCR (reading the text in a picture) is not looking. If your model cannot take
+  image input, do not approve a visual change. Post your code findings as a
+  `COMMENT` review. A reviewer with image input must check the pictures.
+- A before and after pair with no visible difference does not prove a visual
+  change. It is a BLOCKING finding.
 - A claim that a user can reach a control needs the path and the window size
   (section 1). Without them, the claim is a BLOCKING finding.
 - Look at each image closely. Check that it shows the change, that the caption

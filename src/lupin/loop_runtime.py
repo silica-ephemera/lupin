@@ -6,6 +6,7 @@ import fcntl
 import hashlib
 import json
 import os
+import pwd
 import re
 import shlex
 import shutil
@@ -764,6 +765,42 @@ def _sudo_argv(*args: str) -> list[str]:
     return [executable, "-n", *args]
 
 
+def _is_loop_user() -> bool:
+    """True when this process already runs as the loop user."""
+    try:
+        return os.getuid() == pwd.getpwnam(_loop_user()).pw_uid
+    except (KeyError, LoopError):
+        return False
+
+
+def _systemctl_argv(*args: str, privileged: bool = False) -> list[str]:
+    """Build a systemctl call for a loop unit.
+
+    The loop user uses its own user manager, `systemctl --user`, and no sudo.
+    A root caller uses the system manager. `privileged` adds sudo for a call
+    that changes a unit.
+    """
+    if _is_loop_user():
+        return ["systemctl", "--user", *args]
+    if privileged:
+        return _sudo_argv("systemctl", *args)
+    return ["systemctl", *args]
+
+
+def _systemd_run_prefix(unit: str, user: str, group: str) -> list[str]:
+    """Build the start of a systemd-run call for a loop unit.
+
+    The loop user starts the unit in its own user manager. The unit then runs
+    as that user, so `--uid` and `--gid` are not needed. A root caller goes
+    through sudo and the validating wrapper.
+    """
+    if _is_loop_user():
+        return ["systemd-run", "--user", f"--unit={unit}", "--collect"]
+    return _sudo_argv(
+        "systemd-run", f"--unit={unit}", "--collect", f"--uid={user}", f"--gid={group}",
+    )
+
+
 def _herdr_env() -> dict[str, str]:
     env = os.environ.copy()
     env["HERDR_ENV"] = "1"
@@ -1161,11 +1198,8 @@ def _systemd_run(
     user = _loop_user()
     group = os.environ.get("LUPIN_LOOP_GROUP", "users")
     unit = unit_name(repo, kind) if repo else f"lupin-{kind}-machine"
-    argv = _sudo_argv(
-        "systemd-run", f"--unit={unit}", "--collect",
-        f"--uid={user}", f"--gid={group}", "--property=KillMode=control-group",
-        "--property=TimeoutStopSec=20s",
-    )
+    argv = _systemd_run_prefix(unit, user, group)
+    argv.extend(["--property=KillMode=control-group", "--property=TimeoutStopSec=20s"])
     if kind == "loop":
         argv.extend([
             "--property=Restart=on-failure",
@@ -1652,7 +1686,7 @@ def _wait_for_worker_start(repo: str, worker_unit: str) -> tuple[dict | None, st
         if now >= next_status_check:
             try:
                 _, service_state = _run(
-                    ["systemctl", "is-active", f"{worker_unit}.service"],
+                    _systemctl_argv("is-active", f"{worker_unit}.service"),
                     timeout=SYSTEMCTL_CHECK_TIMEOUT,
                 )
             except LoopError as exc:
@@ -1667,7 +1701,7 @@ def _stop_failed_worker(repo: str) -> str:
     unit = f"{unit_name(repo)}.service"
     try:
         _, state = _run(
-            ["systemctl", "is-active", unit], timeout=SYSTEMCTL_CHECK_TIMEOUT
+            _systemctl_argv("is-active", unit), timeout=SYSTEMCTL_CHECK_TIMEOUT
         )
     except LoopError as exc:
         return f"; could not check worker service: {exc}"
@@ -1677,7 +1711,7 @@ def _stop_failed_worker(repo: str) -> str:
         return f"; could not confirm worker service state ({state or 'no output'})"
     try:
         rc, output = _run(
-            _sudo_argv("systemctl", "stop", unit), timeout=SYSTEMCTL_STOP_TIMEOUT
+            _systemctl_argv("stop", unit, privileged=True), timeout=SYSTEMCTL_STOP_TIMEOUT
         )
     except LoopError as exc:
         return f"; could not stop worker service: {exc}"
@@ -1728,7 +1762,7 @@ def start_loop(
         return False, f"skip {repo}: another start request is active"
     try:
         rc, _ = _run(
-            ["systemctl", "is-active", "--quiet", f"{worker_unit}.service"],
+            _systemctl_argv("is-active", "--quiet", f"{worker_unit}.service"),
             timeout=3.0,
         )
         if rc == 0:
@@ -2868,11 +2902,11 @@ def stop_loop(repo: str, *, force: bool = False, grace: float = HANDOFF_GRACE_S)
                 repo, metadata, "handoff_wait", outcome=handoff_outcome,
                 grace_seconds=grace,
             )
-        _, state = _run(["systemctl", "is-active", f"{unit_name(repo)}.service"], timeout=SYSTEMCTL_CHECK_TIMEOUT)
+        _, state = _run(_systemctl_argv("is-active", f"{unit_name(repo)}.service"), timeout=SYSTEMCTL_CHECK_TIMEOUT)
         stop_exit_code = 0
         if state in {"active", "activating", "deactivating"}:
             rc, output = _run(
-                _sudo_argv("systemctl", "stop", f"{unit_name(repo)}.service"),
+                _systemctl_argv("stop", f"{unit_name(repo)}.service", privileged=True),
                 timeout=SYSTEMCTL_STOP_TIMEOUT,
             )
             if rc:
@@ -3327,7 +3361,7 @@ def recover() -> list[str]:
             or not Path(prompt_file).is_file()
         ):
             continue
-        rc, _ = _run(["systemctl", "is-active", "--quiet", f"{unit_name(repo)}.service"], timeout=3.0)
+        rc, _ = _run(_systemctl_argv("is-active", "--quiet", f"{unit_name(repo)}.service"), timeout=3.0)
         if rc == 0:
             continue
         command = _lupin_command(
@@ -3412,10 +3446,8 @@ def schedule_once(
     unit = f"lupin-once-{identifier}"
     command = _lupin_command("once-fire", "--id", identifier)
     group = os.environ.get("LUPIN_LOOP_GROUP", "users")
-    argv = _sudo_argv(
-        "systemd-run", f"--unit={unit}", "--collect",
-        f"--uid={user}", f"--gid={group}", "--timer-property=AccuracySec=1s",
-    )
+    argv = _systemd_run_prefix(unit, user, group)
+    argv.append("--timer-property=AccuracySec=1s")
     if relative:
         argv.append(f"--on-active={when_value}")
     else:

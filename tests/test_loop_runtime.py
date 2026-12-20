@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import pwd
 import re
 import shutil
 import subprocess
@@ -69,6 +70,72 @@ def test_sudo_argv_uses_validated_systemd_run_wrapper(monkeypatch, tmp_path):
         "systemctl",
         "start",
         "x",
+    ]
+
+
+def _current_user_name() -> str:
+    return pwd.getpwuid(os.getuid()).pw_name
+
+
+def test_loop_user_starts_its_unit_with_systemd_run_user_and_no_sudo(monkeypatch, tmp_path):
+    monkeypatch.setenv("LUPIN_LOOP_USER", _current_user_name())
+    monkeypatch.setattr(loop_runtime, "CODE_DIR", tmp_path)
+    monkeypatch.setattr(loop_runtime, "_service_environment", lambda: [])
+    monkeypatch.setattr(loop_runtime, "_sudo_argv", lambda *args: pytest.fail("sudo was used"))
+    launched = []
+    monkeypatch.setattr(loop_runtime, "_run", lambda argv, **kwargs: launched.append(argv) or (0, ""))
+
+    assert loop_runtime._systemd_run("widgets", "loop", ["lupin", "loop", "worker"]) == (0, "")
+
+    argv = launched[0]
+    assert argv[:2] == ["systemd-run", "--user"]
+    assert "sudo" not in argv
+    assert not any(item.startswith(("--uid=", "--gid=")) for item in argv)
+    assert "--property=Restart=on-failure" in argv
+    assert argv[argv.index("--") + 1 :] == ["lupin", "loop", "worker"]
+
+
+def test_root_caller_still_starts_the_unit_through_sudo(monkeypatch, tmp_path):
+    user = _current_user_name()
+    monkeypatch.setenv("LUPIN_LOOP_USER", user)
+    monkeypatch.setattr(loop_runtime, "NIXOS_SUDO_WRAPPER", tmp_path / "missing-sudo")
+    monkeypatch.setattr(loop_runtime, "CODE_DIR", tmp_path)
+    monkeypatch.setattr(loop_runtime, "_service_environment", lambda: [])
+    real_uid = os.getuid()
+    # Any uid other than the loop user's makes this process a root caller.
+    monkeypatch.setattr(loop_runtime.os, "getuid", lambda: real_uid + 1)
+    launched = []
+    monkeypatch.setattr(loop_runtime, "_run", lambda argv, **kwargs: launched.append(argv) or (0, ""))
+
+    loop_runtime._systemd_run("widgets", "loop", ["lupin", "loop", "worker"])
+
+    argv = launched[0]
+    assert argv[:3] == ["sudo", "-n", "systemd-run"]
+    assert f"--uid={user}" in argv
+
+
+def test_loop_user_checks_and_stops_its_units_with_systemctl_user(monkeypatch):
+    monkeypatch.setenv("LUPIN_LOOP_USER", _current_user_name())
+    monkeypatch.setattr(loop_runtime, "_sudo_argv", lambda *args: pytest.fail("sudo was used"))
+
+    assert loop_runtime._systemctl_argv("is-active", "--quiet", "lupin-x.service") == [
+        "systemctl", "--user", "is-active", "--quiet", "lupin-x.service",
+    ]
+    assert loop_runtime._systemctl_argv("stop", "lupin-x.service", privileged=True) == [
+        "systemctl", "--user", "stop", "lupin-x.service",
+    ]
+
+
+def test_root_caller_uses_system_systemctl_and_sudo_only_to_change_a_unit(monkeypatch, tmp_path):
+    monkeypatch.setenv("LUPIN_LOOP_USER", _current_user_name())
+    monkeypatch.setattr(loop_runtime, "NIXOS_SUDO_WRAPPER", tmp_path / "missing-sudo")
+    monkeypatch.delenv("LUPIN_SYSTEMD_RUN", raising=False)
+    real_uid = os.getuid()
+    monkeypatch.setattr(loop_runtime.os, "getuid", lambda: real_uid + 1)
+
+    assert loop_runtime._systemctl_argv("is-active", "x") == ["systemctl", "is-active", "x"]
+    assert loop_runtime._systemctl_argv("stop", "x", privileged=True) == [
+        "sudo", "-n", "systemctl", "stop", "x",
     ]
 
 
@@ -408,6 +475,8 @@ def test_stop_closes_only_loop_workspace_and_stops_empty_session(
         "pane_id": "pane-1",
     }
     monkeypatch.setattr(loop_runtime, "STATE_DIR", tmp_path)
+    # Pin a non-loop caller. Otherwise the test depends on $USER.
+    monkeypatch.setattr(loop_runtime, "_is_loop_user", lambda: False)
     actions = []
     writes = []
     monkeypatch.setattr(loop_runtime, "_read_metadata", lambda repo: dict(metadata))

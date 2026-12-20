@@ -91,6 +91,8 @@ let
     lupin="${package}/bin/lupin"
     allowed_user="${cfg.user}"
     allowed_group="${cfg.group}"
+    # The same HOME that `commonEnvironment` sets for the module's units.
+    allowed_home="${cfg.stateDir}"
     code_dir="$(${pkgs.coreutils}/bin/realpath -m -- "${cfg.codeDir}")"
     # The only Redis credential a loop unit may load. Empty when the module
     # has no Redis password file, which rejects that credential.
@@ -149,6 +151,8 @@ let
     original=("$@")
     seen_command=0
     after_separator=0
+    uid_count=0
+    gid_count=0
 
     while [ "$#" -gt 0 ]; do
       arg="$1"
@@ -172,9 +176,11 @@ let
           check_unit "''${arg#--unit=}"
           ;;
         --uid=*)
+          uid_count=$((uid_count + 1))
           [ "''${arg#--uid=}" = "$allowed_user" ] || fail "refusing --uid"
           ;;
         --gid=*)
+          gid_count=$((gid_count + 1))
           [ "''${arg#--gid=}" = "$allowed_group" ] || fail "refusing --gid"
           ;;
         --property=*)
@@ -219,8 +225,19 @@ let
           assignment="''${arg#--setenv=}"
           [ "$assignment" != "''${assignment%%=*}" ] || fail "setenv without a value: $arg"
           name="''${assignment%%=*}"
+          value="''${assignment#*=}"
+          # Pinned names come first, so the LUPIN_* pattern below does not match them.
           case "$name" in
-            PATH | HOME | ANTHROPIC_BASE_URL | HEADROOM_TELEMETRY_DISABLED | RTK_TELEMETRY_DISABLED | CODEGRAPH_TELEMETRY | DO_NOT_TRACK | LUPIN_*)
+            HOME)
+              [ "$value" = "$allowed_home" ] || fail "refusing HOME: $value"
+              ;;
+            LUPIN_EXECUTABLE)
+              [ "$value" = "$lupin" ] || fail "refusing LUPIN_EXECUTABLE: $value"
+              ;;
+            LUPIN_HERDR_BIN)
+              fail "refusing setenv: $name"
+              ;;
+            PATH | ANTHROPIC_BASE_URL | HEADROOM_TELEMETRY_DISABLED | RTK_TELEMETRY_DISABLED | CODEGRAPH_TELEMETRY | DO_NOT_TRACK | LUPIN_*)
               ;;
             *)
               fail "refusing setenv: $name"
@@ -245,6 +262,9 @@ let
       esac
     done
 
+    # systemd-run without --uid starts the unit as root, so the caller must name the loop user.
+    [ "$uid_count" = 1 ] || fail "need exactly one --uid=$allowed_user"
+    [ "$gid_count" = 1 ] || fail "need exactly one --gid=$allowed_group"
     [ "$seen_command" = 1 ] || fail "missing the $lupin command"
 
     # Add the property after validation, so a caller cannot remove it. Only

@@ -784,7 +784,13 @@ def _systemd_run_prefix(unit: str) -> list[str]:
     The unit runs in the loop user's manager, so it runs as that user.
     """
     _require_loop_user()
-    return ["systemd-run", "--user", f"--unit={unit}", "--collect"]
+    argv = ["systemd-run", "--user", f"--unit={unit}", "--collect"]
+    hidden = os.environ.get("LUPIN_LOOP_INACCESSIBLE_PATH", "")
+    if hidden:
+        if not Path(hidden).is_absolute():
+            raise LoopError("LUPIN_LOOP_INACCESSIBLE_PATH must be an absolute path")
+        argv.append(f"--property=InaccessiblePaths={hidden}")
+    return argv
 
 
 def _herdr_env() -> dict[str, str]:

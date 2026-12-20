@@ -4124,3 +4124,30 @@ def test_bmo_retry_prompts_an_idle_agent_after_a_cancelled_request(monkeypatch):
         poll()
     assert len(prompts) == 1 + loop_runtime.BMO_RETRY_MAX, "retries are bounded"
     assert [s for s, _ in states] == ["needs_attention"], "the blocker is reported once"
+
+
+def test_systemd_run_prefix_hides_the_signing_keys_dir(monkeypatch):
+    monkeypatch.setattr(loop_runtime, "_is_loop_user", lambda: True)
+    monkeypatch.setenv("LUPIN_LOOP_INACCESSIBLE_PATH", "/etc/lupin/keys")
+
+    assert loop_runtime._systemd_run_prefix("lupin-x") == [
+        "systemd-run", "--user", "--unit=lupin-x", "--collect",
+        "--property=InaccessiblePaths=/etc/lupin/keys",
+    ]
+
+
+def test_systemd_run_prefix_without_inaccessible_path_adds_no_property(monkeypatch):
+    monkeypatch.setattr(loop_runtime, "_is_loop_user", lambda: True)
+    monkeypatch.delenv("LUPIN_LOOP_INACCESSIBLE_PATH", raising=False)
+
+    assert loop_runtime._systemd_run_prefix("lupin-x") == [
+        "systemd-run", "--user", "--unit=lupin-x", "--collect",
+    ]
+
+
+def test_relative_inaccessible_path_is_refused(monkeypatch):
+    monkeypatch.setattr(loop_runtime, "_is_loop_user", lambda: True)
+    monkeypatch.setenv("LUPIN_LOOP_INACCESSIBLE_PATH", "keys")
+
+    with pytest.raises(loop_runtime.LoopError, match="absolute"):
+        loop_runtime._systemd_run_prefix("lupin-x")

@@ -115,7 +115,10 @@ The module needs these secret files:
 - `signingKeysDir`: a directory with one command-queue key per worker. The file
   name is the worker name. On a worker, the directory must be root-owned with
   mode `0700`, and the key files must have mode `0400`. `lupin agent` gets only
-  its own key (a systemd credential). `lupin serve` and
+  its own key (a systemd credential). Loop units that Lupin starts get
+  `--property=InaccessiblePaths=<signingKeysDir>`, so they cannot read the keys.
+  This does not cover a unit that a loop starts with its own `systemd-run --user`.
+  `lupin serve` and
   `fleet-run` need the whole directory read-only. On a dispatch machine,
   `cfg.user` must be able to read it. With `role = "both"`, `serve` holds the
   directory open to `cfg.user`. A loop unit on that machine can reach the keys

@@ -262,6 +262,18 @@ exit code 2 on the commands that use it. `--help` still works.
 - **Set by**: the user or the host config. `lupin run` copies it into loop
   units.
 
+### `LUPIN_LOOP_INACCESSIBLE_PATH`
+
+- **Purpose**: a directory that loop units cannot see.
+- **Default**: none.
+- **Effect**: Lupin passes `--property=InaccessiblePaths=<path>` to
+  `systemd-run --user` for loop units, the Herdr server, and one-off timers.
+  The value must be an absolute path. The NixOS module sets it to
+  `services.lupin.signingKeysDir`.
+- **Read by**: `src/lupin/loop_runtime.py` (`_systemd_run_prefix`).
+- **Set by**: the host config. The NixOS module sets it for `lupin agent`,
+  `lupin serve`, and `lupin fleet-run`.
+
 ### `LUPIN_LOOP_USER`
 
 - **Purpose**: the user that loop units run as.

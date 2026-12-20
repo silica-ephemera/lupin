@@ -204,9 +204,10 @@ in
         A directory with one command-queue signing key for each worker. Each
         file name is a worker name. On a worker, make the directory root-owned
         with mode `0700` and each key file mode `0400`: the agent reads only
-        its own key as the systemd credential `<hostName>`. Loop units that Lupin
-        starts mount the directory inaccessible (`InaccessiblePaths=`), so they
-        cannot read it.
+        its own key as the systemd credential `<hostName>`. Lupin passes
+        `InaccessiblePaths=` for this directory to the loop units it starts.
+        Lupin's unit tests check that argument only. Whether systemd hides the
+        directory from those units is not verified.
         `lupin serve` and `fleet-run` need the directory and get it read-only,
         so on a dispatch machine `cfg.user` must be able to read it (for
         example, `0750` with a group that has `cfg.user`). `role = "both"`

@@ -4151,3 +4151,18 @@ def test_relative_inaccessible_path_is_refused(monkeypatch):
 
     with pytest.raises(loop_runtime.LoopError, match="absolute"):
         loop_runtime._systemd_run_prefix("lupin-x")
+
+
+def test_systemd_run_argv_never_asks_for_root_or_sudo(monkeypatch, tmp_path):
+    monkeypatch.setattr(loop_runtime, "_is_loop_user", lambda: True)
+    monkeypatch.setattr(loop_runtime, "CODE_DIR", tmp_path)
+    monkeypatch.setattr(loop_runtime, "_service_environment", lambda: [])
+    launched = []
+    monkeypatch.setattr(loop_runtime, "_run", lambda argv, **kwargs: launched.append(argv) or (0, ""))
+
+    loop_runtime._systemd_run("widgets", "loop", ["lupin", "loop", "worker"])
+
+    argv = launched[0]
+    assert argv[:2] == ["systemd-run", "--user"]
+    forbidden = ("--uid", "--gid", "--property=User=", "--property=Group=")
+    assert not [item for item in argv if item.startswith(forbidden) or item == "sudo"], argv

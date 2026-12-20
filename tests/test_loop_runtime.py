@@ -47,7 +47,8 @@ def test_loop_user_starts_its_unit_with_systemd_run_user_and_no_sudo(monkeypatch
 
 
 def test_root_caller_cannot_start_a_loop(monkeypatch, tmp_path):
-    monkeypatch.setenv("LUPIN_LOOP_USER", _current_user_name())
+    # The loop user is root, so only the uid-0 rule refuses this caller.
+    monkeypatch.setenv("LUPIN_LOOP_USER", "root")
     monkeypatch.setattr(loop_runtime, "CODE_DIR", tmp_path)
     monkeypatch.setattr(loop_runtime, "_service_environment", lambda: [])
     monkeypatch.setattr(loop_runtime, "_caller_uid", lambda: 0)

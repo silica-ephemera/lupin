@@ -261,6 +261,9 @@ exit code 2 on the commands that use it. `--help` still works.
 - **Read by**: `src/lupin/loop_runtime.py` (module constant `HERDR`).
 - **Set by**: the user or the host config. `lupin run` copies it into loop
   units.
+- **Root start**: a unit that root starts through `sudo` does not get it.
+  The wrapper refuses this name. `lupin` drops it and prints a line to
+  stderr. The unit then finds `herdr` on its `PATH`.
 
 ### `LUPIN_SYSTEMD_RUN`
 
@@ -540,6 +543,8 @@ each loop unit when they are set (`loop_runtime._service_environment`):
 Loop units do not get `LUPIN_REDIS_PASSWORD`, `LUPIN_CMD_SIGNING_KEY`,
 `LUPIN_CMD_SIGNING_KEYS_DIR`, `LUPIN_FLEET_CONFIG`, `LUPIN_MODEL_TIERS`,
 `LUPIN_ROADMAP_FRAGMENT_TTL`, or `LUPIN_LOOP_COORDINATOR_ONLY`.
+
+A unit that root starts through `sudo` does not get `LUPIN_HERDR_BIN`.
 
 ## Systemd credentials
 

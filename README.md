@@ -20,7 +20,7 @@ Lupin runs coding-agent loops on a group of machines (a fleet). It has 4 jobs:
 | Redis | Fleet commands, `redis` slot backend, dashboard data | Not necessary for `route` or the `local` slot backend. |
 | `gh` (GitHub CLI), `git` | `gh`: claims, roadmap, dashboard. `git`: loops, roadmap. | The Nix package adds both to `PATH`. |
 | systemd (Linux) | Loop workers, timers | Not available on macOS. |
-| Herdr | Loop workers | The Lupin package adds it to `PATH`. Set `LUPIN_HERDR_BIN` to use another binary. |
+| Herdr | Loop workers | The Lupin package adds it to `PATH`. Set `LUPIN_HERDR_BIN` to use another binary. Units that root starts ignore it; see `docs/configuration.md`. |
 | `omp` | OMP loops, some quota data | The default adds it to `PATH` from a pinned input. `without-omp` saves about 228 MiB. Install `omp` separately for OMP tasks. |
 
 ## Install

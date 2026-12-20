@@ -1189,8 +1189,17 @@ def _service_environment() -> list[str]:
         properties.append(f"--setenv=PATH={path}")
     for name in names:
         value = os.environ.get(name)
-        if value is not None:
-            properties.append(f"--setenv={name}={value}")
+        if value is None:
+            continue
+        if name == "LUPIN_HERDR_BIN" and not _is_loop_user():
+            # The sudo wrapper refuses this name, so a root start drops it.
+            print(
+                "lupin loop: LUPIN_HERDR_BIN is not passed to a root-started loop; "
+                "the unit finds herdr on PATH",
+                file=sys.stderr,
+            )
+            continue
+        properties.append(f"--setenv={name}={value}")
     return properties
 
 

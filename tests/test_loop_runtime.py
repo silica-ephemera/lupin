@@ -149,6 +149,24 @@ def test_root_is_never_the_loop_user_even_when_the_names_match(monkeypatch):
     assert loop_runtime._systemctl_argv("is-active", "x") == ["systemctl", "is-active", "x"]
 
 
+def test_root_start_drops_herdr_bin_with_a_log_line(monkeypatch, capsys):
+    monkeypatch.setenv("LUPIN_LOOP_USER", _current_user_name())
+    monkeypatch.setenv("LUPIN_HERDR_BIN", "/opt/herdr/bin/herdr")
+    monkeypatch.setattr(loop_runtime, "_caller_uid", lambda: 0)
+
+    properties = loop_runtime._service_environment()
+
+    assert not any(item.startswith("--setenv=LUPIN_HERDR_BIN=") for item in properties)
+    assert "LUPIN_HERDR_BIN is not passed to a root-started loop" in capsys.readouterr().err
+
+
+def test_loop_user_start_keeps_herdr_bin(monkeypatch):
+    monkeypatch.setenv("LUPIN_LOOP_USER", _current_user_name())
+    monkeypatch.setenv("LUPIN_HERDR_BIN", "/opt/herdr/bin/herdr")
+
+    assert "--setenv=LUPIN_HERDR_BIN=/opt/herdr/bin/herdr" in loop_runtime._service_environment()
+
+
 def test_loop_state_uses_herdr_agent_state_and_ids(monkeypatch):
     metadata = {
         "repo": "widgets",

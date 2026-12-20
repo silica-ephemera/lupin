@@ -26,20 +26,20 @@ state, so the agents do not do the same task twice.
 
 ```mermaid
 flowchart LR
-    trigger["Timer, dashboard<br/>button, or command"]
+    trigger["Timer,<br/>dashboard button,<br/>or command"]
     redis[("Redis<br/>queue, claims,<br/>ledger, quota")]
-    agent["Worker machine<br/>(lupin agent)"]
-    worker["Loop<br/>Claude Code or omp<br/>in a Herdr workspace"]
-    github["GitHub<br/>issues and<br/>pull requests"]
+    worker["Worker machine<br/>(lupin agent)<br/>runs a loop in<br/>a Herdr workspace"]
+    github["GitHub"]
     owner(["Owner"])
 
-    trigger -->|"1. send a<br/>signed command"| redis
-    redis -->|"2. read the<br/>command"| agent
-    agent -->|"3. start<br/>a loop"| worker
-    worker -->|"4. claim an issue,<br/>6. write a handoff"| redis
-    worker -->|"5. push a branch,<br/>open a pull request"| github
-    github -->|"7. review<br/>and merge"| owner
+    trigger -->|1| redis
+    redis -->|"2, 3"| worker
+    worker -->|"4, 6"| redis
+    worker -->|5| github
+    owner -->|7| github
 ```
+
+The number on each arrow is the step number in this list:
 
 1. A timer, a dashboard button, or a command starts a run. `lupin fleet-run`
    picks one online worker for each enabled repo. It puts a signed command in

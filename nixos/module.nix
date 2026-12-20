@@ -305,9 +305,14 @@ in
       type = lib.types.nullOr lib.types.package;
       default = null;
       defaultText = lib.literalExpression "self.packages.\${system}.default";
+      example = lib.literalExpression "inputs.lupin.packages.\${pkgs.stdenv.hostPlatform.system}.with-omp";
       description = ''
         The Lupin package. The default is the flake's
-        `packages.<system>.default`.
+        `packages.<system>.default`. It has no Chromium and no `omp`.
+        Chromium takes the debrief screenshots. `omp` runs OMP loops.
+        To add them, set this option to the flake's
+        `packages.<system>.with-chromium`, `packages.<system>.with-omp`, or
+        `packages.<system>.with-chromium-and-omp`.
       '';
     };
 

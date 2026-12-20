@@ -89,7 +89,8 @@ machines, and the handoffs.
 | `gh` (GitHub CLI), `git` | `gh`: claims, roadmap, dashboard. `git`: loops, roadmap. | The Nix package adds both to `PATH`. |
 | systemd (Linux) | Loop workers, timers | Not available on macOS. |
 | Herdr | Loop workers | The Lupin package adds it to `PATH`. Set `LUPIN_HERDR_BIN` to use another binary. |
-| `omp` | OMP loops, some quota data | The default adds it to `PATH` from a pinned input. `without-omp` saves about 228 MiB. Install `omp` separately for OMP tasks. |
+| `omp` | OMP loops, some quota data | Not in the default package. The `with-omp` package adds it to `PATH` from a pinned input. See [Choose a package](#choose-a-package). |
+| Chromium (Linux) | Screenshots in periodic debriefs | Not in the default package. The `with-chromium` package adds it to `PATH`. Without it, a debrief lists each missing screenshot and the reason. |
 
 ## Install
 
@@ -102,6 +103,60 @@ To install it on a NixOS or nix-darwin machine, add this flake as an input. Add
 
 For the steps to set up a fleet, read [docs/install.md](docs/install.md). For
 every setting, read [docs/configuration.md](docs/configuration.md).
+
+### Choose a package
+
+The default package is small. On its `PATH`, it has `gh`, `git`, `tmux`, and
+Herdr. On Linux, it also has systemd. It has no Chromium and no `omp`.
+
+- Chromium is a web browser. Lupin runs it without a window to take screenshots
+  of the dashboard for periodic debriefs. Only Linux packages have it.
+- `omp` runs OMP loops.
+
+To add Chromium, `omp`, or both, use another package. Each line runs the
+package one time:
+
+```sh
+nix run github:silica-ephemera/lupin#with-chromium -- --help
+nix run github:silica-ephemera/lupin#with-omp -- --help
+nix run github:silica-ephemera/lupin#with-chromium-and-omp -- --help
+```
+
+To install one of them, use its name in place of `default` in
+`packages.<system>.default`. For the NixOS module, see
+[NixOS module](#nixos-module).
+
+A dry run shows what Nix would build and download. It builds nothing. This
+command runs one on an empty Nix store, with only `cache.nixos.org` as the
+binary cache. Replace `with-omp` with the package that you want. Add `--system
+x86_64-linux` to measure that system:
+
+```sh
+nix build --dry-run --no-link --store "$(mktemp -d)" \
+  --option substituters https://cache.nixos.org \
+  --option trusted-public-keys cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY= \
+  github:silica-ephemera/lupin#with-omp
+```
+
+The output has the lines `these N derivations will be built` and `these M
+paths will be fetched (D download, U unpacked)`. A derivation is one build
+step. Nix builds it on your machine, because the binary cache has no copy. The
+table shows these numbers for Linux. They change when `flake.lock` changes.
+
+| Package | System | Build steps | Download | Unpacked |
+| --- | --- | --- | --- | --- |
+| `default` | aarch64-linux | 42 | 360.6 MiB | 1.1 GiB |
+| `default` | x86_64-linux | 42 | 369.1 MiB | 1.1 GiB |
+| `with-chromium` | aarch64-linux | 42 | 800.1 MiB | 2.5 GiB |
+| `with-chromium` | x86_64-linux | 42 | 819.8 MiB | 2.5 GiB |
+| `with-omp` | aarch64-linux | 2004 | 993.5 MiB | 4.0 GiB |
+| `with-omp` | x86_64-linux | 2002 | 1014.3 MiB | 4.0 GiB |
+| `with-chromium-and-omp` | aarch64-linux | 2004 | 1.4 GiB | 5.3 GiB |
+| `with-chromium-and-omp` | x86_64-linux | 2002 | 1.4 GiB | 5.3 GiB |
+
+`cache.nixos.org` has no copy of `omp`. So Nix builds `omp` from source. This is
+why the `omp` packages need about 2,000 build steps. These builds also download
+source code from other servers. The Download column does not count that.
 
 ## Quick start
 
@@ -200,10 +255,18 @@ The module needs these secret files:
   a value in this file. Otherwise it rejects `gh-token`.
 
 The default `serve.bind` is `127.0.0.1` and cannot be `0.0.0.0`. The default
-`serve.port` is 8788. The default package is the flake's
-`packages.<system>.default`. Without `fleetConfig`, the module writes
+`serve.port` is 8788. Without `fleetConfig`, the module writes
 `/etc/lupin/fleet.json` from the `redis` options. To use one file for several
 machines, set `fleetConfig` to that file.
+
+The default `package` is the flake's `packages.<system>.default`. It has no
+Chromium and no `omp`. To add them, set `package` to a package from
+[Choose a package](#choose-a-package). In this line, `inputs.lupin` is this
+flake, as an input of your host config:
+
+```nix
+services.lupin.package = inputs.lupin.packages.${pkgs.stdenv.hostPlatform.system}.with-omp;
+```
 
 The module also writes sudo rules for the loop user. The loop user can start and
 stop `lupin-*` units and the `delegation-loop` timer. The `systemd-run` rule

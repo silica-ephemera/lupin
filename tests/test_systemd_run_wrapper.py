@@ -15,6 +15,8 @@ from pathlib import Path
 
 import pytest
 
+from lupin import loop_runtime
+
 MODULE = Path(__file__).resolve().parents[1] / "nixos" / "module.nix"
 STATE_DIR = "/var/lib/delegation-loop"
 HEAD = "systemdRunWrapper = pkgs.writeShellScript \"lupin-systemd-run\" ''\n"
@@ -110,6 +112,16 @@ def _before_separator(args: list[str], extra: list[str]) -> list[str]:
     return args[:cut] + extra + args[cut:]
 
 
+def _replace(args: list[str], old: str, new: list[str]) -> list[str]:
+    return [item for arg in args for item in (new if arg == old else [arg])]
+
+
+def _after_separator_first(args: list[str], extra: str) -> list[str]:
+    # The first word after `--` must be the Lupin command.
+    cut = args.index("--") + 1
+    return args[:cut] + [extra] + args[cut:]
+
+
 def test_valid_loop_start_reaches_systemd_run_with_uid_set(wrapper):
     run, lupin, workdir = wrapper
     result = run(_valid(lupin, workdir))
@@ -137,6 +149,13 @@ def test_valid_loop_start_reaches_systemd_run_with_uid_set(wrapper):
         ),
         (lambda a, lupin: _before_separator(a, ["--setenv=HOME=/tmp/evil"]), "refusing HOME"),
         (lambda a, lupin: _before_separator(a, ["--setenv=FOO=bar"]), "refusing setenv: FOO"),
+        (lambda a, lupin: _before_separator(a, ["--setenv=LD_PRELOAD=/tmp/evil.so"]), "refusing setenv: LD_PRELOAD"),
+        (lambda a, lupin: _before_separator(a, ["--setenv=PYTHONPATH=/tmp/evil"]), "refusing setenv: PYTHONPATH"),
+        (lambda a, lupin: _before_separator(a, ["--property=User=root"]), "refusing property: User"),
+        (lambda a, lupin: _before_separator(a, ["--property=Group=root"]), "refusing property: Group"),
+        (lambda a, lupin: [("--uid=0" if x == "--uid=lupin" else x) for x in a], "refusing --uid"),
+        (lambda a, lupin: _replace(a, "--uid=lupin", ["--uid", "root"]), "refusing argument: --uid"),
+        (lambda a, lupin: _after_separator_first(a, "--uid=root"), "command must be"),
     ],
     ids=[
         "missing-uid",
@@ -148,6 +167,13 @@ def test_valid_loop_start_reaches_systemd_run_with_uid_set(wrapper):
         "setenv-executable-elsewhere",
         "setenv-home-elsewhere",
         "setenv-unknown-name",
+        "setenv-ld-preload",
+        "setenv-pythonpath",
+        "property-user-root",
+        "property-group",
+        "uid-zero",
+        "uid-space-separated",
+        "uid-root-as-command",
     ],
 )
 def test_wrapper_refuses_bad_identity_and_environment(wrapper, change, message):
@@ -157,3 +183,47 @@ def test_wrapper_refuses_bad_identity_and_environment(wrapper, change, message):
     assert result.returncode == 1, result.stdout
     assert message in result.stderr
     assert "--unit=" not in result.stdout  # systemd-run never ran
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="open decision: the wrapper accepts PATH by design; a refusal needs a pinned value",
+)
+def test_wrapper_refuses_path_override(wrapper):
+    run, lupin, workdir = wrapper
+    args = _before_separator(_valid(lupin, workdir), ["--setenv=PATH=/tmp/evil/bin"])
+    result = run(args)
+
+    assert result.returncode == 1, result.stdout
+    assert "refusing setenv: PATH" in result.stderr
+    assert "--unit=" not in result.stdout
+
+
+def test_systemd_run_argv_from_lupin_is_accepted_by_the_wrapper(wrapper, monkeypatch):
+    # The real path: loop_runtime builds the argv, the wrapper validates it.
+    run, lupin, workdir = wrapper
+    code = Path(workdir).parent
+    monkeypatch.setattr(loop_runtime, "_caller_uid", lambda: 0)
+    monkeypatch.setattr(loop_runtime, "CODE_DIR", code)
+    monkeypatch.setattr(loop_runtime, "NIXOS_SUDO_WRAPPER", code / "no-sudo")
+    monkeypatch.setenv("LUPIN_SYSTEMD_RUN", "/unused/lupin-systemd-run")
+    monkeypatch.setenv("LUPIN_LOOP_USER", "lupin")
+    monkeypatch.setenv("LUPIN_LOOP_GROUP", "lupin")
+    monkeypatch.setenv("HOME", STATE_DIR)
+    monkeypatch.setenv("LUPIN_EXECUTABLE", lupin)
+    monkeypatch.setenv("LUPIN_HERDR_BIN", "/opt/herdr/bin/herdr")
+    launched = []
+    monkeypatch.setattr(
+        loop_runtime, "_run", lambda argv, **kwargs: launched.append(argv) or (0, "")
+    )
+
+    loop_runtime._systemd_run("widgets", "loop", [lupin, "loop", "worker"])
+
+    argv = launched[0]
+    assert argv[:3] == ["sudo", "-n", "/unused/lupin-systemd-run"]
+    assert not any("LUPIN_HERDR_BIN" in item for item in argv)  # dropped on the root path
+    result = run(argv[3:])
+
+    assert result.returncode == 0, result.stderr
+    assert "--uid=lupin" in result.stdout.splitlines()
+    assert "--unit=lupin-loop-" in result.stdout

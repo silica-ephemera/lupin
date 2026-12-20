@@ -12,7 +12,7 @@ Terms:
 - **Fleet group** and **local group**: two sets of commands. The table in
   [Redis connection](#redis-connection) lists them.
 - **Loop units**: the systemd units that `lupin run`, `lupin once`, and the
-  loop recovery start with `sudo -n systemd-run`.
+  loop recovery start with `systemd-run --user`.
 
 Each variable entry has these fields:
 
@@ -261,32 +261,14 @@ exit code 2 on the commands that use it. `--help` still works.
 - **Read by**: `src/lupin/loop_runtime.py` (module constant `HERDR`).
 - **Set by**: the user or the host config. `lupin run` copies it into loop
   units.
-- **Root start**: a unit that root starts through `sudo` does not get it.
-  The wrapper refuses this name. `lupin` drops it and prints a line to
-  stderr. The unit then finds `herdr` on its `PATH`.
-
-### `LUPIN_SYSTEMD_RUN`
-
-- **Purpose**: a wrapper that validates `systemd-run` arguments before it
-  runs `systemd-run`.
-- **Default**: none. Lupin runs `sudo -n systemd-run` directly.
-- **Effect**: when set, Lupin runs `sudo -n <wrapper>` in place of
-  `sudo -n systemd-run` for loop units, the Herdr server, and one-off
-  timers. The wrapper gets the `systemd-run` arguments without the command
-  name. The NixOS module sets this to a wrapper that accepts only the
-  options Lupin uses, so the loop user does not need `NOPASSWD` on
-  `systemd-run` itself.
-- **Read by**: `src/lupin/loop_runtime.py` (`_sudo_argv`).
-- **Set by**: the host config. The NixOS module sets it for `lupin agent`,
-  `lupin serve`, and `lupin fleet-run`. Those services copy it into loop
-  units.
 
 ### `LUPIN_LOOP_USER`
 
 - **Purpose**: the user that loop units run as.
 - **Default**: the value of `USER`. If both are unset, `run` fails with
   `no loop user: set LUPIN_LOOP_USER or USER`.
-- **Effect**: Lupin passes it to `systemd-run --uid`.
+- **Effect**: loop units run in this user's systemd manager. Lupin refuses
+  to start a loop from any other user.
 - **Read by**: `src/lupin/loop_runtime.py` (`_loop_user`).
 - **Set by**: the host config. `lupin run` copies it into loop units.
 
@@ -294,7 +276,8 @@ exit code 2 on the commands that use it. `--help` still works.
 
 - **Purpose**: the group that loop units run as.
 - **Default**: `users`.
-- **Effect**: Lupin passes it to `systemd-run --gid`.
+- **Effect**: none for `systemd-run`. The unit gets it as an environment
+  variable only.
 - **Read by**: `src/lupin/loop_runtime.py` (`_systemd_run`,
   `schedule_once`).
 - **Set by**: the host config. `lupin run` copies it into loop units.
@@ -543,8 +526,6 @@ each loop unit when they are set (`loop_runtime._service_environment`):
 Loop units do not get `LUPIN_REDIS_PASSWORD`, `LUPIN_CMD_SIGNING_KEY`,
 `LUPIN_CMD_SIGNING_KEYS_DIR`, `LUPIN_FLEET_CONFIG`, `LUPIN_MODEL_TIERS`,
 `LUPIN_ROADMAP_FRAGMENT_TTL`, or `LUPIN_LOOP_COORDINATOR_ONLY`.
-
-A unit that root starts through `sudo` does not get `LUPIN_HERDR_BIN`.
 
 ## Systemd credentials
 

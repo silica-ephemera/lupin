@@ -748,7 +748,7 @@ def check_only_allowlisted_commands(source: str) -> None:
         if attr in {"_run", "_run_json"}:
             argv = node.args[0]
             if isinstance(argv, ast.Call) and getattr(argv.func, "attr", None) == "_systemctl_argv":
-                # Read-only unit check. No `privileged=` keyword, so no sudo.
+                # Read-only unit check in the loop user's manager.
                 assert name == "_unit_state" and not argv.keywords, "systemctl call"
                 head = argv.args[:1]
                 assert all(isinstance(item, ast.Constant) for item in head), "systemctl call"

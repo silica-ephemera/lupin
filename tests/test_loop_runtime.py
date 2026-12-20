@@ -25,54 +25,6 @@ def _disable_github_claim_labels(monkeypatch):
     monkeypatch.setattr(claim_labels, "remove_claimed_label", lambda target: None)
 
 
-def test_systemd_run_uses_nixos_sudo_wrapper_when_not_on_path(monkeypatch, tmp_path):
-    monkeypatch.setenv("LUPIN_LOOP_USER", "loops")
-    wrapper = tmp_path / "sudo"
-    wrapper.touch()
-    wrapper.chmod(0o755)
-    monkeypatch.setattr(loop_runtime, "NIXOS_SUDO_WRAPPER", wrapper)
-    monkeypatch.setenv("PATH", "")
-    monkeypatch.delenv("LUPIN_SYSTEMD_RUN", raising=False)
-    launched = []
-    monkeypatch.setattr(
-        loop_runtime,
-        "_run",
-        lambda argv, **kwargs: launched.append(argv) or (0, ""),
-    )
-
-    result = loop_runtime._systemd_run("widgets", "loop", ["lupin", "loop", "worker"])
-    assert result == (0, "")
-
-    assert launched[0][:3] == [str(wrapper), "-n", "systemd-run"]
-
-
-def test_sudo_argv_uses_path_when_nixos_wrapper_is_missing(monkeypatch, tmp_path):
-    monkeypatch.setattr(loop_runtime, "NIXOS_SUDO_WRAPPER", tmp_path / "sudo")
-    monkeypatch.delenv("LUPIN_SYSTEMD_RUN", raising=False)
-
-    assert loop_runtime._sudo_argv("systemd-run") == ["sudo", "-n", "systemd-run"]
-
-
-def test_sudo_argv_uses_validated_systemd_run_wrapper(monkeypatch, tmp_path):
-    wrapper = tmp_path / "lupin-systemd-run"
-    monkeypatch.setattr(loop_runtime, "NIXOS_SUDO_WRAPPER", tmp_path / "sudo")
-    monkeypatch.setenv("LUPIN_SYSTEMD_RUN", str(wrapper))
-
-    assert loop_runtime._sudo_argv("systemd-run", "--unit=x") == [
-        "sudo",
-        "-n",
-        str(wrapper),
-        "--unit=x",
-    ]
-    assert loop_runtime._sudo_argv("systemctl", "start", "x") == [
-        "sudo",
-        "-n",
-        "systemctl",
-        "start",
-        "x",
-    ]
-
-
 def _current_user_name() -> str:
     return pwd.getpwuid(os.getuid()).pw_name
 
@@ -81,7 +33,6 @@ def test_loop_user_starts_its_unit_with_systemd_run_user_and_no_sudo(monkeypatch
     monkeypatch.setenv("LUPIN_LOOP_USER", _current_user_name())
     monkeypatch.setattr(loop_runtime, "CODE_DIR", tmp_path)
     monkeypatch.setattr(loop_runtime, "_service_environment", lambda: [])
-    monkeypatch.setattr(loop_runtime, "_sudo_argv", lambda *args: pytest.fail("sudo was used"))
     launched = []
     monkeypatch.setattr(loop_runtime, "_run", lambda argv, **kwargs: launched.append(argv) or (0, ""))
 
@@ -95,46 +46,33 @@ def test_loop_user_starts_its_unit_with_systemd_run_user_and_no_sudo(monkeypatch
     assert argv[argv.index("--") + 1 :] == ["lupin", "loop", "worker"]
 
 
-def test_root_caller_still_starts_the_unit_through_sudo(monkeypatch, tmp_path):
-    user = _current_user_name()
-    monkeypatch.setenv("LUPIN_LOOP_USER", user)
-    monkeypatch.setattr(loop_runtime, "NIXOS_SUDO_WRAPPER", tmp_path / "missing-sudo")
+def test_root_caller_cannot_start_a_loop(monkeypatch, tmp_path):
+    monkeypatch.setenv("LUPIN_LOOP_USER", _current_user_name())
     monkeypatch.setattr(loop_runtime, "CODE_DIR", tmp_path)
     monkeypatch.setattr(loop_runtime, "_service_environment", lambda: [])
-    monkeypatch.delenv("LUPIN_SYSTEMD_RUN", raising=False)
     monkeypatch.setattr(loop_runtime, "_caller_uid", lambda: 0)
-    launched = []
-    monkeypatch.setattr(loop_runtime, "_run", lambda argv, **kwargs: launched.append(argv) or (0, ""))
+    monkeypatch.setattr(loop_runtime, "_run", lambda argv, **kwargs: pytest.fail("systemd-run was reached"))
 
-    loop_runtime._systemd_run("widgets", "loop", ["lupin", "loop", "worker"])
-
-    argv = launched[0]
-    assert argv[:3] == ["sudo", "-n", "systemd-run"]
-    assert f"--uid={user}" in argv
+    with pytest.raises(loop_runtime.LoopError, match="run this as the loop user"):
+        loop_runtime._systemd_run("widgets", "loop", ["lupin", "loop", "worker"])
 
 
 def test_loop_user_checks_and_stops_its_units_with_systemctl_user(monkeypatch):
     monkeypatch.setenv("LUPIN_LOOP_USER", _current_user_name())
-    monkeypatch.setattr(loop_runtime, "_sudo_argv", lambda *args: pytest.fail("sudo was used"))
 
     assert loop_runtime._systemctl_argv("is-active", "--quiet", "lupin-x.service") == [
         "systemctl", "--user", "is-active", "--quiet", "lupin-x.service",
     ]
-    assert loop_runtime._systemctl_argv("stop", "lupin-x.service", privileged=True) == [
+    assert loop_runtime._systemctl_argv("stop", "lupin-x.service") == [
         "systemctl", "--user", "stop", "lupin-x.service",
     ]
 
 
-def test_root_caller_uses_system_systemctl_and_sudo_only_to_change_a_unit(monkeypatch, tmp_path):
+def test_systemctl_targets_the_user_manager_for_every_caller(monkeypatch):
     monkeypatch.setenv("LUPIN_LOOP_USER", _current_user_name())
-    monkeypatch.setattr(loop_runtime, "NIXOS_SUDO_WRAPPER", tmp_path / "missing-sudo")
-    monkeypatch.delenv("LUPIN_SYSTEMD_RUN", raising=False)
     monkeypatch.setattr(loop_runtime, "_caller_uid", lambda: 0)
 
-    assert loop_runtime._systemctl_argv("is-active", "x") == ["systemctl", "is-active", "x"]
-    assert loop_runtime._systemctl_argv("stop", "x", privileged=True) == [
-        "sudo", "-n", "systemctl", "stop", "x",
-    ]
+    assert loop_runtime._systemctl_argv("stop", "x") == ["systemctl", "--user", "stop", "x"]
 
 
 def test_root_is_never_the_loop_user_even_when_the_names_match(monkeypatch):
@@ -144,18 +82,7 @@ def test_root_is_never_the_loop_user_even_when_the_names_match(monkeypatch):
     monkeypatch.setattr(loop_runtime, "_caller_uid", lambda: 0)
 
     assert loop_runtime._is_loop_user() is False
-    assert loop_runtime._systemctl_argv("is-active", "x") == ["systemctl", "is-active", "x"]
-
-
-def test_root_start_drops_herdr_bin_with_a_log_line(monkeypatch, capsys):
-    monkeypatch.setenv("LUPIN_LOOP_USER", _current_user_name())
-    monkeypatch.setenv("LUPIN_HERDR_BIN", "/opt/herdr/bin/herdr")
-    monkeypatch.setattr(loop_runtime, "_caller_uid", lambda: 0)
-
-    properties = loop_runtime._service_environment()
-
-    assert not any(item.startswith("--setenv=LUPIN_HERDR_BIN=") for item in properties)
-    assert "LUPIN_HERDR_BIN is not passed to a root-started loop" in capsys.readouterr().err
+    assert loop_runtime._systemctl_argv("is-active", "x") == ["systemctl", "--user", "is-active", "x"]
 
 
 def test_loop_user_start_keeps_herdr_bin(monkeypatch):
@@ -518,14 +445,9 @@ def test_stop_closes_only_loop_workspace_and_stops_empty_session(
     monkeypatch.setattr(loop_runtime, "_write_metadata", lambda repo, value: writes.append(dict(value)))
 
     def run(argv, **kwargs):
-        if argv[:3] == ["systemctl", "is-active", loop_runtime.unit_name("widgets") + ".service"]:
+        if argv[:4] == ["systemctl", "--user", "is-active", loop_runtime.unit_name("widgets") + ".service"]:
             return 0, "active"
-        if argv[-4:] == [
-            "-n",
-            "systemctl",
-            "stop",
-            f"{loop_runtime.unit_name('widgets')}.service",
-        ]:
+        if argv == ["systemctl", "--user", "stop", f"{loop_runtime.unit_name('widgets')}.service"]:
             actions.append(("systemd", tuple(argv[-3:])))
             return 0, ""
         raise AssertionError(argv)
@@ -641,6 +563,7 @@ def test_schedule_once_rejects_empty_repo_list_before_systemd(monkeypatch, tmp_p
 
 
 def test_schedule_once_keeps_omp_provider_and_model(monkeypatch, tmp_path: Path):
+    monkeypatch.setattr(loop_runtime, "_is_loop_user", lambda: True)
     monkeypatch.setattr(loop_runtime, "STATE_DIR", tmp_path)
     monkeypatch.setattr(loop_runtime, "_event_time", lambda when: ("2h", True))
     monkeypatch.setattr(loop_runtime, "_run", lambda *args, **kwargs: (0, ""))
@@ -1397,6 +1320,7 @@ def test_agent_lookup_matches_lupin_agents_in_the_workspace_only(monkeypatch):
 
 
 def test_machine_server_unit_is_not_named_for_a_repo(monkeypatch, tmp_path: Path):
+    monkeypatch.setattr(loop_runtime, "_is_loop_user", lambda: True)
     monkeypatch.setenv("LUPIN_LOOP_USER", "loops")
     monkeypatch.setattr(loop_runtime, "CODE_DIR", tmp_path)
     launched = []
@@ -3058,7 +2982,7 @@ def test_the_unit_of_a_numbered_loop_starts_in_the_checkout_of_its_repo(monkeypa
     monkeypatch.setattr(loop_runtime, "CODE_DIR", tmp_path / "code")
     monkeypatch.setattr(loop_runtime, "_loop_user", lambda: "user")
     monkeypatch.setattr(loop_runtime, "_service_environment", lambda: [])
-    monkeypatch.setattr(loop_runtime, "_sudo_argv", lambda *args: list(args))
+    monkeypatch.setattr(loop_runtime, "_is_loop_user", lambda: True)
     runs = []
     monkeypatch.setattr(loop_runtime, "_run", lambda argv, **kwargs: runs.append(argv) or (0, ""))
 

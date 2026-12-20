@@ -68,11 +68,12 @@ def test_loop_user_checks_and_stops_its_units_with_systemctl_user(monkeypatch):
     ]
 
 
-def test_systemctl_targets_the_user_manager_for_every_caller(monkeypatch):
+def test_systemctl_refuses_every_caller_but_the_loop_user(monkeypatch):
     monkeypatch.setenv("LUPIN_LOOP_USER", _current_user_name())
     monkeypatch.setattr(loop_runtime, "_caller_uid", lambda: 0)
 
-    assert loop_runtime._systemctl_argv("stop", "x") == ["systemctl", "--user", "stop", "x"]
+    with pytest.raises(loop_runtime.LoopError, match="run this as the loop user"):
+        loop_runtime._systemctl_argv("stop", "x")
 
 
 def test_root_is_never_the_loop_user_even_when_the_names_match(monkeypatch):
@@ -82,7 +83,9 @@ def test_root_is_never_the_loop_user_even_when_the_names_match(monkeypatch):
     monkeypatch.setattr(loop_runtime, "_caller_uid", lambda: 0)
 
     assert loop_runtime._is_loop_user() is False
-    assert loop_runtime._systemctl_argv("is-active", "x") == ["systemctl", "--user", "is-active", "x"]
+    # Status reads go through the same check, so a root status call never reads the root manager.
+    with pytest.raises(loop_runtime.LoopError, match="run this as the loop user"):
+        loop_runtime._systemctl_argv("is-active", "x")
 
 
 def test_loop_user_start_keeps_herdr_bin(monkeypatch):
@@ -428,8 +431,8 @@ def test_stop_closes_only_loop_workspace_and_stops_empty_session(
         "pane_id": "pane-1",
     }
     monkeypatch.setattr(loop_runtime, "STATE_DIR", tmp_path)
-    # Pin a non-loop caller. Otherwise the test depends on $USER.
-    monkeypatch.setattr(loop_runtime, "_is_loop_user", lambda: False)
+    # Pin the loop user. Otherwise the test depends on $USER.
+    monkeypatch.setattr(loop_runtime, "_is_loop_user", lambda: True)
     actions = []
     writes = []
     monkeypatch.setattr(loop_runtime, "_read_metadata", lambda repo: dict(metadata))
@@ -462,6 +465,17 @@ def test_stop_closes_only_loop_workspace_and_stops_empty_session(
     assert any(item == (None, ("session", "stop", "lupin-widgets-abc123", "--json")) for item in actions) is stop_session
     assert writes[-1]["state"] == "stopped"
     assert writes[-1]["workspace_id"] is None
+
+
+def test_stop_refuses_a_non_loop_caller_before_any_herdr_or_systemd_call(monkeypatch):
+    monkeypatch.setenv("LUPIN_LOOP_USER", _current_user_name())
+    monkeypatch.setattr(loop_runtime, "_caller_uid", lambda: 0)
+    monkeypatch.setattr(loop_runtime, "_read_metadata", lambda repo: pytest.fail("loop state was read"))
+    monkeypatch.setattr(loop_runtime, "_start_server_for_read", lambda repo, data: pytest.fail("Herdr server started"))
+    monkeypatch.setattr(loop_runtime, "_run", lambda argv, **kwargs: pytest.fail(f"ran {argv}"))
+
+    with pytest.raises(loop_runtime.LoopError, match="run this as the loop user"):
+        loop_runtime.stop_loop("widgets")
 
 
 def test_local_loops_keeps_unknown_state_when_herdr_is_down(monkeypatch, tmp_path: Path):

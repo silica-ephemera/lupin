@@ -774,7 +774,8 @@ def _require_loop_user() -> None:
 
 
 def _systemctl_argv(*args: str) -> list[str]:
-    """Build a systemctl call for the loop user's own manager."""
+    """Build a systemctl call for the loop user's own manager. Other callers get a LoopError."""
+    _require_loop_user()
     return ["systemctl", "--user", *args]
 
 
@@ -2851,6 +2852,8 @@ def _request_handoff(
 
 def stop_loop(repo: str, *, force: bool = False, grace: float = HANDOFF_GRACE_S) -> str:
     repo = validate_repo(repo)
+    # Check before the Herdr calls below: they start the server and prompt the agent.
+    _require_loop_user()
     lock = _lock_file(repo)
     try:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)

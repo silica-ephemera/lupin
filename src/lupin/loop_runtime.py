@@ -765,10 +765,17 @@ def _sudo_argv(*args: str) -> list[str]:
     return [executable, "-n", *args]
 
 
+def _caller_uid() -> int:
+    return os.getuid()
+
+
 def _is_loop_user() -> bool:
-    """True when this process already runs as the loop user."""
+    """True when this process already runs as the loop user. Root never counts."""
+    uid = _caller_uid()
+    if uid == 0:
+        return False
     try:
-        return os.getuid() == pwd.getpwnam(_loop_user()).pw_uid
+        return uid == pwd.getpwnam(_loop_user()).pw_uid
     except (KeyError, LoopError):
         return False
 

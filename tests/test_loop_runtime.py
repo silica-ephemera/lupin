@@ -139,6 +139,16 @@ def test_root_caller_uses_system_systemctl_and_sudo_only_to_change_a_unit(monkey
     ]
 
 
+def test_root_is_never_the_loop_user_even_when_the_names_match(monkeypatch):
+    # Root's uid is 0 and the name root has uid 0, so only the uid check stops this.
+    monkeypatch.delenv("LUPIN_LOOP_USER", raising=False)
+    monkeypatch.setenv("USER", "root")
+    monkeypatch.setattr(loop_runtime, "_caller_uid", lambda: 0)
+
+    assert loop_runtime._is_loop_user() is False
+    assert loop_runtime._systemctl_argv("is-active", "x") == ["systemctl", "is-active", "x"]
+
+
 def test_loop_state_uses_herdr_agent_state_and_ids(monkeypatch):
     metadata = {
         "repo": "widgets",

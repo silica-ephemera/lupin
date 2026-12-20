@@ -34,7 +34,7 @@ pkgs.testers.runNixOSTest {
     # this repository-to-path map.
     environment.etc."lupin/github-token".text = "test-github-token";
     environment.etc."lupin/credentials.json".text = builtins.toJSON {
-      "gracecraft-software/lupin" = "/etc/lupin/github-token";
+      "silica-ephemera/lupin" = "/etc/lupin/github-token";
     };
 
     services.redis.servers.lupin = {

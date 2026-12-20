@@ -621,7 +621,7 @@ NUDGE_TEXT = (
 _FORBIDDEN = ("merge", "push", "--force", "commit", "--author", "reset", "rebase")
 # Each command, and the one function that may run it.
 _ALLOWED_COMMANDS = {
-    ("_unit_state", "_run", ("systemctl", "is-active")),
+    ("_unit_state", "_systemctl_argv", ("is-active",)),
     ("_send_nudge", "_herdr", ("agent", "prompt")),
     ("_read_agent", "_herdr", ("agent", "get")),
     ("_open_prs", "_run_json", ("gh", "pr", "list")),
@@ -635,7 +635,7 @@ _ALLOWED_ATTRS = {
     "loop_runtime": {
         "local_loops", "_agents", "SESSION_NAME", "LOOPS_DIR", "_agent_repo",
         "peek_loop", "_read_metadata", "_lock_file", "base_repo", "unit_name",
-        "_run", "_herdr", "LoopError", "STATE_DIR", "CODE_DIR",
+        "_run", "_herdr", "_systemctl_argv", "LoopError", "STATE_DIR", "CODE_DIR",
         "HERDR_TIMEOUT", "SYSTEMCTL_CHECK_TIMEOUT",
     },
     "roadmap": {"_repo_identity", "_run_json"},
@@ -654,6 +654,7 @@ _ALLOWED_ATTRS = {
 _ONLY_IN = {
     ("loop_runtime", "_herdr"): {"_send_nudge", "_read_agent"},
     ("loop_runtime", "_run"): {"_unit_state"},
+    ("loop_runtime", "_systemctl_argv"): {"_unit_state"},
     ("roadmap", "_run_json"): {"_open_prs"},
     ("ledger", "append_event"): {"_append_event"},
     ("gh_cache", "cached_gh_json"): {"_open_prs"},
@@ -746,6 +747,13 @@ def check_only_allowlisted_commands(source: str) -> None:
         attr = node.func.attr
         if attr in {"_run", "_run_json"}:
             argv = node.args[0]
+            if isinstance(argv, ast.Call) and getattr(argv.func, "attr", None) == "_systemctl_argv":
+                # Read-only unit check in the loop user's manager.
+                assert name == "_unit_state" and not argv.keywords, "systemctl call"
+                head = argv.args[:1]
+                assert all(isinstance(item, ast.Constant) for item in head), "systemctl call"
+                commands.add((name, "_systemctl_argv", tuple(item.value for item in head)))
+                continue
             assert isinstance(argv, ast.List), attr
             head = argv.elts[:3 if attr == "_run_json" else 2]
         elif attr == "_herdr":
@@ -886,3 +894,17 @@ def test_raw_agents_find_unowned_panes_when_local_loops_is_managed_only(
         ("widgets", "w3:p1")
     ]
     assert all("unsupervised" not in loop for loop in managed)
+
+
+def test_unit_state_asks_the_user_manager_when_running_as_the_loop_user(monkeypatch):
+    from lupin import loop_runtime
+
+    calls = []
+    monkeypatch.setattr(loop_runtime, "_is_loop_user", lambda: True)
+    monkeypatch.setattr(
+        loop_runtime, "_run", lambda argv, **kwargs: calls.append(argv) or (0, "active\n")
+    )
+
+    assert supervise._unit_state("widgets") == "active"
+    assert calls[0][:3] == ["systemctl", "--user", "is-active"]
+    assert "sudo" not in calls[0]

@@ -399,7 +399,7 @@ def supervise(
 def _unit_state(repo: str) -> str:
     try:
         _, output = loop_runtime._run(
-            ["systemctl", "is-active", f"{loop_runtime.unit_name(repo)}.service"],
+            loop_runtime._systemctl_argv("is-active", f"{loop_runtime.unit_name(repo)}.service"),
             timeout=loop_runtime.SYSTEMCTL_CHECK_TIMEOUT,
         )
     except loop_runtime.LoopError:

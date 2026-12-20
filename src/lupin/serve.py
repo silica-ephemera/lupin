@@ -589,7 +589,7 @@ class ScheduleUnavailable(RuntimeError):
 
 def timers(*, strict: bool = False) -> list[dict]:
     """Delegation timers, from systemd's own JSON. Times are epoch seconds."""
-    rc, out = run(["systemctl", "list-timers", "--all", "--no-pager", "--output=json"])
+    rc, out = run(["systemctl", "--user", "list-timers", "--all", "--no-pager", "--output=json"])
     if rc != 0:
         if strict:
             raise ScheduleUnavailable("systemd timer list is unavailable")
@@ -664,7 +664,7 @@ def timer_repository(unit: str) -> str:
 
 
 def timer_active() -> bool:
-    rc, _ = run(["systemctl", "is-active", "--quiet", "delegation-loop.timer"])
+    rc, _ = run(["systemctl", "--user", "is-active", "--quiet", "delegation-loop.timer"])
     return rc == 0
 
 
@@ -4816,7 +4816,7 @@ class Handler(BaseHTTPRequestHandler):
         if action not in ("start", "stop"):
             self.reply(render_error("bad timer action"), 400)
             return
-        rc, out = run(["systemctl", action, "delegation-loop.timer"], timeout=10.0)
+        rc, out = run(["systemctl", "--user", action, "delegation-loop.timer"], timeout=10.0)
         if rc != 0:
             self.reply(render_error(f"systemctl {action} failed: {out.strip()}"), 502)
             return

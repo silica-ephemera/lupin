@@ -241,9 +241,10 @@ The module needs these secret files:
 - `signingKeysDir`: a directory with one command-queue key per worker. The file
   name is the worker name. On a worker, the directory must be root-owned with
   mode `0700`, and the key files must have mode `0400`. `lupin agent` gets only
-  its own key (a systemd credential). The loop `systemd-run` wrapper adds
-  `--property=InaccessiblePaths=<signingKeysDir>` to every unit it starts. So a
-  loop unit cannot read a key or remove this property. `lupin serve` and
+  its own key (a systemd credential). Loop units that Lupin starts get
+  `--property=InaccessiblePaths=<signingKeysDir>`, so they cannot read the keys.
+  This does not cover a unit that a loop starts with its own `systemd-run --user`.
+  `lupin serve` and
   `fleet-run` need the whole directory read-only. On a dispatch machine,
   `cfg.user` must be able to read it. With `role = "both"`, `serve` holds the
   directory open to `cfg.user`. A loop unit on that machine can reach the keys
@@ -251,8 +252,7 @@ The module needs these secret files:
   machines.
 - `credentialsFile`: a JSON file that maps a repository name to a GitHub token
   file, for `LUPIN_LOOP_CREDENTIALS_FILE`. The agent, dashboard, and `fleet-run`
-  read it. The wrapper allows `LoadCredential=gh-token:PATH` only when `PATH` is
-  a value in this file. Otherwise it rejects `gh-token`.
+  read it.
 
 The default `serve.bind` is `127.0.0.1` and cannot be `0.0.0.0`. The default
 `serve.port` is 8788. Without `fleetConfig`, the module writes
@@ -268,12 +268,13 @@ flake, as an input of your host config:
 services.lupin.package = inputs.lupin.packages.${pkgs.stdenv.hostPlatform.system}.with-omp;
 ```
 
-The module also writes sudo rules for the loop user. The loop user can start and
-stop `lupin-*` units and the `delegation-loop` timer. The `systemd-run` rule
-names a wrapper, not `systemd-run` itself. The wrapper accepts only the options
-and command that Lupin uses. So the loop user cannot pass `--uid=0` or
-`--property=User=root`. `role = "dispatch"` sets `LUPIN_LOOP_COORDINATOR_ONLY`
-for `lupin serve` and `fleet-run`, which hides the local loop start control.
+The module writes no sudo rules. The loop user starts and stops its own units
+with `systemd-run --user` and `systemctl --user`. The module enables lingering
+for `cfg.user`, so that user's systemd manager runs without a login. It also
+needs `users.users.<user>.uid` set on the host, because the loop runtime
+directory is `/run/user/<uid>`. `role = "dispatch"` sets
+`LUPIN_LOOP_COORDINATOR_ONLY` for `lupin serve` and `fleet-run`, which hides
+the local loop start control.
 
 ## Dashboard
 

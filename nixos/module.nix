@@ -81,191 +81,15 @@ let
     ];
   };
 
-  # `systemd-run` can become root with `--uid=0` or `--property=User=root`,
-  # so the NOPASSWD rule names this validator, not `systemd-run`. It accepts
-  # only the options Lupin passes and only the Lupin command.
-  systemdRunWrapper = pkgs.writeShellScript "lupin-systemd-run" ''
-    set -eu
+  # Loop units run in the loop user's own systemd manager. System services
+  # reach it through the runtime directory, which systemd does not set for them.
+  loopRuntimeDir = "/run/user/${toString config.users.users.${cfg.user}.uid}";
 
-    systemd_run="${pkgs.systemd}/bin/systemd-run"
-    lupin="${package}/bin/lupin"
-    allowed_user="${cfg.user}"
-    allowed_group="${cfg.group}"
-    code_dir="$(${pkgs.coreutils}/bin/realpath -m -- "${cfg.codeDir}")"
-    # The only Redis credential a loop unit may load. Empty when the module
-    # has no Redis password file, which rejects that credential.
-    expected_credential_path=${lib.escapeShellArg (if cfg.redis.passwordFile != null then toString cfg.redis.passwordFile else "")}
-    # The directory the agent's key lives in. Every unit the wrapper allows
-    # gets it mounted inaccessible, so a loop cannot read the sibling keys.
-    signing_keys_dir=${lib.escapeShellArg (if cfg.signingKeysDir != null then toString cfg.signingKeysDir else "")}
-    # The repository token map. A `gh-token` credential may load only one of
-    # its files. Empty when the module has no map, which rejects `gh-token`.
-    credentials_file=${lib.escapeShellArg (if cfg.credentialsFile != null then toString cfg.credentialsFile else "")}
-
-    # `jq` reads the repository token map below.
-    export PATH="${pkgs.jq}/bin:''${PATH:-/run/current-system/sw/bin:/usr/bin:/bin}"
-
-    credential_source_in_map() {
-      local candidate
-      while IFS= read -r candidate; do
-        [ "$candidate" = "$1" ] && return 0
-      done < <(jq -r '.[]' "$credentials_file" 2>/dev/null)
-      return 1
-    }
-
-    fail() {
-      printf 'lupin-systemd-run: %s\n' "$*" >&2
-      exit 1
-    }
-
-    check_unit() {
-      [ -n "$1" ] || fail "empty unit name"
-      case "$1" in
-        lupin-*) ;;
-        *) fail "unit name must start with lupin-: $1" ;;
-      esac
-      case "$1" in
-        *[!A-Za-z0-9_.@:-]*) fail "invalid unit name: $1" ;;
-      esac
-    }
-
-    check_credential_name() {
-      [ -n "$1" ] || fail "empty credential name"
-      case "$1" in
-        *[!A-Za-z0-9_.-]*) fail "invalid credential name: $1" ;;
-      esac
-    }
-
-    check_working_directory() {
-      [ -n "$1" ] || fail "empty working directory"
-      local resolved
-      resolved="$(${pkgs.coreutils}/bin/realpath -m -- "$1")"
-      case "$resolved" in
-        "$code_dir" | "$code_dir"/*) ;;
-        *) fail "working directory is outside $code_dir: $1" ;;
-      esac
-    }
-
-    original=("$@")
-    seen_command=0
-    after_separator=0
-
-    while [ "$#" -gt 0 ]; do
-      arg="$1"
-      shift
-
-      if [ "$after_separator" = 1 ]; then
-        if [ "$seen_command" = 0 ]; then
-          [ "$arg" = "$lupin" ] || fail "command must be $lupin"
-          seen_command=1
-        fi
-        continue
-      fi
-
-      case "$arg" in
-        --)
-          after_separator=1
-          ;;
-        --collect)
-          ;;
-        --unit=*)
-          check_unit "''${arg#--unit=}"
-          ;;
-        --uid=*)
-          [ "''${arg#--uid=}" = "$allowed_user" ] || fail "refusing --uid"
-          ;;
-        --gid=*)
-          [ "''${arg#--gid=}" = "$allowed_group" ] || fail "refusing --gid"
-          ;;
-        --property=*)
-          property="''${arg#--property=}"
-          [ "$property" != "''${property%%=*}" ] || fail "property without a value: $arg"
-          key="''${property%%=*}"
-          value="''${property#*=}"
-          case "$key" in
-            KillMode | TimeoutStopSec | Restart | RestartSec | StartLimitIntervalSec | StartLimitBurst | OOMPolicy | MemoryMax)
-              ;;
-            LoadCredential)
-              name="''${value%%:*}"
-              source="''${value#"$name:"}"
-              [ "$name" != "$value" ] || fail "LoadCredential needs name:path"
-              check_credential_name "$name"
-              [ -n "$source" ] || fail "LoadCredential needs a path"
-              case "$source" in
-                /*) ;;
-                *) fail "credential source must be absolute: $source" ;;
-              esac
-              case "$name" in
-                redis-password)
-                  [ -n "$expected_credential_path" ] || fail "no credential is configured"
-                  [ "$source" = "$expected_credential_path" ] || fail "refusing credential source: $source"
-                  ;;
-                gh-token)
-                  [ -n "$credentials_file" ] || fail "no repository credential map is configured"
-                  [ -r "$credentials_file" ] || fail "repository credential map is not readable: $credentials_file"
-                  credential_source_in_map "$source" || fail "refusing credential source: $source"
-                  ;;
-                *)
-                  fail "refusing credential: $name"
-                  ;;
-              esac
-              ;;
-            *)
-              fail "refusing property: $key"
-              ;;
-          esac
-          ;;
-        --setenv=*)
-          assignment="''${arg#--setenv=}"
-          [ "$assignment" != "''${assignment%%=*}" ] || fail "setenv without a value: $arg"
-          name="''${assignment%%=*}"
-          case "$name" in
-            PATH | HOME | ANTHROPIC_BASE_URL | HEADROOM_TELEMETRY_DISABLED | RTK_TELEMETRY_DISABLED | CODEGRAPH_TELEMETRY | DO_NOT_TRACK | LUPIN_*)
-              ;;
-            *)
-              fail "refusing setenv: $name"
-              ;;
-          esac
-          ;;
-        --working-directory=*)
-          check_working_directory "''${arg#--working-directory=}"
-          ;;
-        --working-directory)
-          [ "$#" -gt 0 ] || fail "--working-directory needs a path"
-          check_working_directory "$1"
-          shift
-          ;;
-        --timer-property=AccuracySec=*)
-          ;;
-        --on-active=* | --on-calendar=*)
-          ;;
-        *)
-          fail "refusing argument: $arg"
-          ;;
-      esac
-    done
-
-    [ "$seen_command" = 1 ] || fail "missing the $lupin command"
-
-    # Add the property after validation, so a caller cannot remove it. Only
-    # the first `--` separates the systemd-run options from the command.
-    exec_argv=()
-    injected=0
-    for arg in "''${original[@]}"; do
-      if [ "$injected" = 0 ] && [ "$arg" = "--" ] && [ -n "$signing_keys_dir" ]; then
-        exec_argv+=("--property=InaccessiblePaths=$signing_keys_dir")
-        injected=1
-      fi
-      exec_argv+=("$arg")
-    done
-
-    exec "$systemd_run" "''${exec_argv[@]}"
-  '';
-
-  # The agent, the dashboard, and `fleet-run` start loop units with the
-  # validated `systemd-run` wrapper and read the per-repository token map.
   controllerEnvironment = {
-    LUPIN_SYSTEMD_RUN = "${systemdRunWrapper}";
+    XDG_RUNTIME_DIR = loopRuntimeDir;
+  }
+  // lib.optionalAttrs (cfg.signingKeysDir != null) {
+    LUPIN_LOOP_INACCESSIBLE_PATH = toString cfg.signingKeysDir;
   }
   // lib.optionalAttrs (cfg.credentialsFile != null) {
     LUPIN_LOOP_CREDENTIALS_FILE = toString cfg.credentialsFile;
@@ -385,9 +209,10 @@ in
         A directory with one command-queue signing key for each worker. Each
         file name is a worker name. On a worker, make the directory root-owned
         with mode `0700` and each key file mode `0400`: the agent reads only
-        its own key as the systemd credential `<hostName>`, and every unit
-        that the loop `systemd-run` wrapper starts mounts the whole directory
-        inaccessible (`InaccessiblePaths=`), so a loop unit cannot read it.
+        its own key as the systemd credential `<hostName>`. Lupin passes
+        `InaccessiblePaths=` for this directory to the loop units it starts.
+        Lupin's unit tests check that argument only. Whether systemd hides the
+        directory from those units is not verified.
         `lupin serve` and `fleet-run` need the directory and get it read-only,
         so on a dispatch machine `cfg.user` must be able to read it (for
         example, `0750` with a group that has `cfg.user`). `role = "both"`
@@ -403,9 +228,7 @@ in
       description = ''
         A JSON object that maps a repository name to the path of its GitHub
         token file. The agent, the dashboard, and `fleet-run` read it as
-        `LUPIN_LOOP_CREDENTIALS_FILE`. The loop `systemd-run` wrapper allows
-        `LoadCredential=gh-token:<path>` only when `<path>` is one of the
-        values in this object. Without this option, it rejects `gh-token`.
+        `LUPIN_LOOP_CREDENTIALS_FILE`.
       '';
     };
 
@@ -479,6 +302,13 @@ in
           forward.
         '';
       }
+      {
+        assertion = config.users.users.${cfg.user}.uid != null;
+        message = ''
+          services.lupin: set users.users.${cfg.user}.uid. Loop units run in
+          that user's systemd manager, which needs /run/user/<uid>.
+        '';
+      }
     ];
 
     users.groups.${cfg.group} = { };
@@ -489,6 +319,8 @@ in
       home = cfg.stateDir;
       createHome = true;
       description = "Lupin fleet services";
+      # The loop user's systemd manager runs loop and timer units with no login.
+      linger = true;
     };
 
     environment.systemPackages = [ package ];
@@ -497,9 +329,9 @@ in
       "d ${cfg.stateDir} 0750 ${cfg.user} ${cfg.group} -"
       "d ${cfg.codeDir} 0750 ${cfg.user} ${cfg.group} -"
       # `lupin schedule` writes its timer override here. The module links the
-      # directory into systemd so a daemon-reload picks the override up.
+      # directory into the user manager's unit path, so a daemon-reload picks it up.
       "d ${cfg.stateDir}/timer-dropin.d 0750 ${cfg.user} ${cfg.group} -"
-      "L+ /etc/systemd/system/delegation-loop.timer.d - - - - ${cfg.stateDir}/timer-dropin.d"
+      "L+ /etc/systemd/user/delegation-loop.timer.d - - - - ${cfg.stateDir}/timer-dropin.d"
     ];
 
     # When no existing file is given, the module writes the fleet location.
@@ -568,19 +400,18 @@ in
     };
 
     # The dashboard reads `delegation-loop.timer`, and `lupin schedule`,
-    # `pause`, and `resume` control that name. Do not rename it.
-    systemd.services.delegation-loop = lib.mkIf cfg.fleetRun.enable {
+    # `pause`, and `resume` control that name. Do not rename it. The timer and
+    # its service are user units, so the loop user's own manager runs them.
+    systemd.user.services.delegation-loop = lib.mkIf cfg.fleetRun.enable {
       description = "Dispatch enabled Lupin loops to fleet workers";
-      after = [ "network-online.target" ];
-      wants = [ "network-online.target" ];
       environment = commonEnvironment // signingKeysEnvironment // controllerEnvironment // dispatchEnvironment;
-      serviceConfig = commonServiceConfig // signingKeyMount // {
+      serviceConfig = signingKeyMount // credentials // {
         Type = "oneshot";
         ExecStart = "${package}/bin/lupin fleet-run";
       };
     };
 
-    systemd.timers.delegation-loop = lib.mkIf cfg.fleetRun.enable {
+    systemd.user.timers.delegation-loop = lib.mkIf cfg.fleetRun.enable {
       description = "Lupin fleet-run schedule";
       wantedBy = [ "timers.target" ];
       timerConfig = {
@@ -588,62 +419,5 @@ in
         Persistent = true;
       };
     };
-
-    # This is the loop's control path: `loop_runtime.py` starts loop units and
-    # controls the `delegation-loop` timer with `sudo -n`. The rules name each
-    # command and the `lupin-*` and `delegation-loop.*` units only. The
-    # `systemd-run` entry is the validating wrapper above; `systemd-run`
-    # itself never gets NOPASSWD.
-    security.sudo.extraRules = [
-      {
-        users = [ cfg.user ];
-        commands = [
-          {
-            command = "${systemdRunWrapper}";
-            options = [ "NOPASSWD" ];
-          }
-          {
-            command = "/run/current-system/sw/bin/systemctl start lupin-*.service";
-            options = [ "NOPASSWD" ];
-          }
-          {
-            command = "/run/current-system/sw/bin/systemctl stop lupin-*.service";
-            options = [ "NOPASSWD" ];
-          }
-          {
-            command = "/run/current-system/sw/bin/systemctl restart lupin-*.service";
-            options = [ "NOPASSWD" ];
-          }
-          {
-            command = "/run/current-system/sw/bin/systemctl is-active lupin-*.service";
-            options = [ "NOPASSWD" ];
-          }
-          {
-            command = "/run/current-system/sw/bin/systemctl start delegation-loop.*";
-            options = [ "NOPASSWD" ];
-          }
-          {
-            command = "/run/current-system/sw/bin/systemctl stop delegation-loop.*";
-            options = [ "NOPASSWD" ];
-          }
-          {
-            command = "/run/current-system/sw/bin/systemctl restart delegation-loop.*";
-            options = [ "NOPASSWD" ];
-          }
-          {
-            command = "/run/current-system/sw/bin/systemctl is-active delegation-loop.*";
-            options = [ "NOPASSWD" ];
-          }
-          {
-            command = "/run/current-system/sw/bin/systemctl list-timers delegation-loop.*";
-            options = [ "NOPASSWD" ];
-          }
-          {
-            command = "/run/current-system/sw/bin/systemctl daemon-reload";
-            options = [ "NOPASSWD" ];
-          }
-        ];
-      }
-    ];
   };
 }

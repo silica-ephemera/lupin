@@ -3872,7 +3872,7 @@ class ScheduleTimerRouteTests(unittest.TestCase):
         _post_body(handler, "/schedule/timer", {"action": "start"})
         with mock.patch.object(serve, "run", return_value=(0, "")) as fake_run:
             handler.do_POST()
-        fake_run.assert_called_once_with(["systemctl", "start", "delegation-loop.timer"], timeout=10.0)
+        fake_run.assert_called_once_with(["systemctl", "--user", "start", "delegation-loop.timer"], timeout=10.0)
         handler.redirect.assert_called_once_with("/schedule")
 
     def test_stop_calls_systemctl(self):
@@ -3880,7 +3880,7 @@ class ScheduleTimerRouteTests(unittest.TestCase):
         _post_body(handler, "/schedule/timer", {"action": "stop"})
         with mock.patch.object(serve, "run", return_value=(0, "")) as fake_run:
             handler.do_POST()
-        fake_run.assert_called_once_with(["systemctl", "stop", "delegation-loop.timer"], timeout=10.0)
+        fake_run.assert_called_once_with(["systemctl", "--user", "stop", "delegation-loop.timer"], timeout=10.0)
 
     def test_systemctl_failure_is_502(self):
         handler = _schedule_handler()

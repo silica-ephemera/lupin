@@ -2,6 +2,7 @@
 
 let
   package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+  loopUid = 990;
 in
 pkgs.testers.nixosTest {
   name = "lupin-module";
@@ -10,6 +11,10 @@ pkgs.testers.nixosTest {
     imports = [ (import ../module.nix { inherit self; }) ];
 
     networking.hostName = "machine";
+
+    # Loop units run in this user's systemd manager, which needs a fixed uid
+    # for its runtime directory.
+    users.users.lupin.uid = loopUid;
 
     services.lupin = {
       enable = true;
@@ -26,8 +31,6 @@ pkgs.testers.nixosTest {
     environment.etc."lupin/keys/machine".text = "test-signing-key";
     environment.etc."lupin/keys/other".text = "other-signing-key";
 
-    # The loop wrapper allows `LoadCredential=gh-token:` only for a path in
-    # this repository-to-path map.
     environment.etc."lupin/github-token".text = "test-github-token";
     environment.etc."lupin/credentials.json".text = builtins.toJSON {
       "gracecraft-software/lupin" = "/etc/lupin/github-token";
@@ -74,97 +77,31 @@ pkgs.testers.nixosTest {
     ).strip()
     assert key == "test-signing-key", key
 
-    # Loop units copy only the variables that `loop_runtime._service_environment`
-    # forwards. The agent no longer has the keys directory in its environment,
-    # so no loop unit can get it.
+    # The agent keeps the keys directory out of its environment, and it gets
+    # the loop user's runtime directory instead of a wrapper path.
     agent_env = machine.succeed(
         "systemctl show lupin-agent.service -p Environment --value"
     )
     assert "LUPIN_CMD_SIGNING_KEYS_DIR" not in agent_env, agent_env
+    assert "LUPIN_SYSTEMD_RUN" not in agent_env, agent_env
+    assert "XDG_RUNTIME_DIR=/run/user/990" in agent_env, agent_env
 
-    wrapper = machine.succeed(
-        "systemctl show lupin-agent.service -p Environment --value"
-        " | tr ' ' '\n' | sed -n 's/^LUPIN_SYSTEMD_RUN=//p'"
-    ).strip()
-    assert wrapper.startswith("/nix/store/"), wrapper
+    # The module writes no sudo rule for the loop user.
+    machine.fail("sudo -u lupin sudo -n -l 2>/dev/null | grep -q NOPASSWD")
 
-    # The wrapper refuses a credential that is not the configured Redis
-    # password, even with an otherwise valid unit. Run through `sudo -n` so
-    # only the wrapper's validation can reject the call.
-    machine.fail(
-        f"sudo -u lupin sudo -n {wrapper} --unit=lupin-negative --collect"
-        " --uid=lupin --gid=lupin"
-        " --property=LoadCredential=leak:/etc/shadow"
-        f" -- ${package}/bin/lupin"
-    )
+    # Lingering starts the loop user's manager at boot, without a login.
+    machine.wait_for_unit("user@990.service")
+    user_systemctl = "runuser -u lupin -- env XDG_RUNTIME_DIR=/run/user/990 systemctl --user"
+    machine.succeed(f"{user_systemctl} is-active delegation-loop.timer")
 
-    # Loop unit names must stay in the `lupin-` namespace.
-    machine.fail(
-        f"sudo -u lupin sudo -n {wrapper} --unit=evil --collect"
-        " --uid=lupin --gid=lupin"
-        f" -- ${package}/bin/lupin"
-    )
-
-    # A call with the exact flags `loop_runtime._systemd_run` emits for a
-    # loop unit must pass the allowlist. The unit stays up for the checks
-    # below.
-    exact_flags = (
-        " --unit=lupin-probe --collect --uid=lupin --gid=lupin"
-        " --property=KillMode=control-group"
-        " --property=TimeoutStopSec=20s"
-        " --property=Restart=on-failure"
-        " --property=RestartSec=10s"
-        " --property=StartLimitIntervalSec=5min"
-        " --property=StartLimitBurst=3"
-        " --setenv=HOME=/var/lib/delegation-loop"
-        " --setenv=LUPIN_BACKEND=redis"
-        " --setenv=LUPIN_REDIS_HOST=127.0.0.1"
-        " --setenv=LUPIN_REDIS_PORT=6379"
-        " --setenv=LUPIN_LOOP_STATE_DIR=/var/lib/delegation-loop"
-        " --setenv=LUPIN_LOOP_CODE_DIR=/var/lib/lupin/code"
-        " --setenv=LUPIN_LOOP_USER=lupin"
-        " --setenv=LUPIN_LOOP_GROUP=lupin"
-        " --setenv=LUPIN_LOOP_CREDENTIALS_FILE=/etc/lupin/credentials.json"
-        f" --setenv=LUPIN_SYSTEMD_RUN={wrapper}"
-        " --working-directory /var/lib/lupin/code"
-    )
+    # A loop unit starts in the loop user's manager, as the loop user.
     machine.succeed(
-        f"sudo -u lupin sudo -n {wrapper}{exact_flags}"
-        f" -- ${package}/bin/lupin serve --bind 127.0.0.1 --port 8789"
+        "runuser -u lupin -- env XDG_RUNTIME_DIR=/run/user/990"
+        " systemd-run --user --unit=lupin-probe --collect"
+        " --working-directory=/var/lib/lupin/code"
+        " -- /run/current-system/sw/bin/sleep 300"
     )
-    machine.wait_for_unit("lupin-probe.service")
-
-    # The wrapper adds the property itself, after validation.
-    inaccessible = machine.succeed(
-        "systemctl show lupin-probe.service -p InaccessiblePaths --value"
-    ).strip()
-    assert "/etc/lupin/keys" in inaccessible.split(), inaccessible
-
-    # A loop unit cannot read the directory, so it cannot read the sibling
-    # key or even its own key file.
-    probe_pid = machine.succeed(
-        "systemctl show lupin-probe.service -p MainPID --value"
-    ).strip()
-    machine.fail(f"cat /proc/{probe_pid}/root/etc/lupin/keys/other")
-    machine.fail(f"cat /proc/{probe_pid}/root/etc/lupin/keys/machine")
-    machine.succeed("systemctl stop lupin-probe.service")
-
-    # A `gh-token` credential from the repository map is accepted.
-    machine.succeed(
-        f"sudo -u lupin sudo -n {wrapper} --unit=lupin-token --collect"
-        " --uid=lupin --gid=lupin"
-        " --property=LoadCredential=gh-token:/etc/lupin/github-token"
-        " --working-directory /var/lib/lupin/code"
-        f" -- ${package}/bin/lupin --help"
-    )
-
-    # A `gh-token` source outside the map is refused.
-    machine.fail(
-        f"sudo -u lupin sudo -n {wrapper} --unit=lupin-token-negative"
-        " --collect --uid=lupin --gid=lupin"
-        " --property=LoadCredential=gh-token:/etc/shadow"
-        " --working-directory /var/lib/lupin/code"
-        f" -- ${package}/bin/lupin --help"
-    )
+    machine.succeed(f"{user_systemctl} is-active lupin-probe.service")
+    machine.succeed(f"{user_systemctl} stop lupin-probe.service")
   '';
 }

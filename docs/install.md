@@ -172,27 +172,17 @@ Do these steps on each worker. A worker must run Linux with systemd.
 3. Make the loop state directory. The default is
    `/var/lib/delegation-loop`. Set `LUPIN_LOOP_STATE_DIR` to use another
    directory. The loop user must be able to write it.
-4. Let the user that runs `lupin run` and `lupin agent` control loop units
-   without a password. The NixOS module grants `NOPASSWD` to a validating
-   `systemd-run` wrapper and to the `systemctl` unit patterns, and sets
-   `LUPIN_SYSTEMD_RUN` to the wrapper. Do not add a `systemd-run *` rule:
-   it matches any arguments, including `--uid=0`, which lets the user run
-   a command as root.
-
-   A manual `sudo -u <user> lupin run ...` does not inherit the service
-   environment. Set `LUPIN_SYSTEMD_RUN` to the wrapper path in your shell
-   first; otherwise `lupin run` calls plain `sudo -n systemd-run`, which
-   the sudo rule denies. `systemctl show lupin-agent.service -p Environment`
-   prints the path that the module set. For example:
+4. Let the loop user run its own systemd manager at boot. The NixOS module
+   sets `users.users.<user>.linger = true`. Set `users.users.<user>.uid` on
+   the host; the module asserts it. Loop units start with `systemd-run --user`,
+   and `lupin` refuses to start a loop from any other user. Do not add a sudo
+   rule for the loop user. A manual run must set the loop user's runtime
+   directory:
 
    ```sh
-   sudo -u lupin env LUPIN_SYSTEMD_RUN=/nix/store/.../bin/lupin-systemd-run \
-     lupin run REPO
+   sudo -u <user> env XDG_RUNTIME_DIR=/run/user/<uid> lupin run REPO
    ```
 
-   The wrapper accepts a `LoadCredential` only for the `redis-password`
-   credential (with the configured password file as its source) and only
-   `lupin-` unit names.
 5. Set the loop user with `LUPIN_LOOP_USER`, or make sure that `USER` is
    set. Set `LUPIN_LOOP_GROUP` if the group is not `users`.
 6. Give each repo a GitHub token. Write the path of each token file in a

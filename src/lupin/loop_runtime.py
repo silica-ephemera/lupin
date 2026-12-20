@@ -6,6 +6,7 @@ import fcntl
 import hashlib
 import json
 import os
+import pwd
 import re
 import shlex
 import shutil
@@ -50,7 +51,6 @@ ORCHESTRATORS_FILE = STATE_DIR / "orchestrators.json"
 LOOPS_DIR = STATE_DIR / "herdr-loops"
 REPORTS_DIR = STATE_DIR / "reports"
 HERDR = os.environ.get("LUPIN_HERDR_BIN", "herdr")
-NIXOS_SUDO_WRAPPER = Path("/run/wrappers/bin/sudo")
 DEFAULT_PROMPT = (
     "You are the delegation-loop orchestrator for this repository. Read "
     "AGENTS.md and /delegation-loop. If docs/delegation-loop.md exists, read "
@@ -749,19 +749,49 @@ def _run(argv: list[str], *, timeout: float = HERDR_TIMEOUT, env: dict | None = 
     return proc.returncode, output.strip()
 
 
-def _sudo_argv(*args: str) -> list[str]:
-    """Use NixOS's sudo wrapper when the service PATH omits it."""
-    executable = (
-        str(NIXOS_SUDO_WRAPPER)
-        if NIXOS_SUDO_WRAPPER.is_file() and os.access(NIXOS_SUDO_WRAPPER, os.X_OK)
-        else "sudo"
-    )
-    # The module grants NOPASSWD to a validating wrapper, never to
-    # systemd-run itself, because systemd-run can change the unit user.
-    wrapper = os.environ.get("LUPIN_SYSTEMD_RUN")
-    if wrapper and args and args[0] == "systemd-run":
-        return [executable, "-n", wrapper, *args[1:]]
-    return [executable, "-n", *args]
+def _caller_uid() -> int:
+    return os.getuid()
+
+
+def _is_loop_user() -> bool:
+    """True when this process already runs as the loop user. Root never counts."""
+    uid = _caller_uid()
+    if uid == 0:
+        return False
+    try:
+        return uid == pwd.getpwnam(_loop_user()).pw_uid
+    except (KeyError, LoopError):
+        return False
+
+
+def _require_loop_user() -> None:
+    """Refuse to start a loop from another user. Loop units run in the loop user's manager."""
+    _loop_user()  # raises LoopError when no loop user is set
+    if not _is_loop_user():
+        raise LoopError(
+            "run this as the loop user (LUPIN_LOOP_USER); loop units run in that user's systemd manager"
+        )
+
+
+def _systemctl_argv(*args: str) -> list[str]:
+    """Build a systemctl call for the loop user's own manager. Other callers get a LoopError."""
+    _require_loop_user()
+    return ["systemctl", "--user", *args]
+
+
+def _systemd_run_prefix(unit: str) -> list[str]:
+    """Build the start of a systemd-run call for a loop unit.
+
+    The unit runs in the loop user's manager, so it runs as that user.
+    """
+    _require_loop_user()
+    argv = ["systemd-run", "--user", f"--unit={unit}", "--collect"]
+    hidden = os.environ.get("LUPIN_LOOP_INACCESSIBLE_PATH", "")
+    if hidden:
+        if not Path(hidden).is_absolute():
+            raise LoopError("LUPIN_LOOP_INACCESSIBLE_PATH must be an absolute path")
+        argv.append(f"--property=InaccessiblePaths={hidden}")
+    return argv
 
 
 def _herdr_env() -> dict[str, str]:
@@ -1135,7 +1165,6 @@ def _service_environment() -> list[str]:
         "LUPIN_WEEKLY_QUOTA_DAILY_TARGETS",
         "LUPIN_LOOP_CREDENTIALS_FILE", "LUPIN_LOOP_REDIS_PASSWORD_FILE",
         "LUPIN_LOOP_PROMPT_FILE", "LUPIN_LOOP_PATH", "ANTHROPIC_BASE_URL",
-        "LUPIN_SYSTEMD_RUN",
         "HEADROOM_TELEMETRY_DISABLED", "RTK_TELEMETRY_DISABLED", "CODEGRAPH_TELEMETRY",
         "DO_NOT_TRACK",
     )
@@ -1145,8 +1174,9 @@ def _service_environment() -> list[str]:
         properties.append(f"--setenv=PATH={path}")
     for name in names:
         value = os.environ.get(name)
-        if value is not None:
-            properties.append(f"--setenv={name}={value}")
+        if value is None:
+            continue
+        properties.append(f"--setenv={name}={value}")
     return properties
 
 
@@ -1158,14 +1188,9 @@ def _systemd_run(
     credentials: dict[str, str] | None = None,
     claude_limits: bool = False,
 ) -> tuple[int, str]:
-    user = _loop_user()
-    group = os.environ.get("LUPIN_LOOP_GROUP", "users")
     unit = unit_name(repo, kind) if repo else f"lupin-{kind}-machine"
-    argv = _sudo_argv(
-        "systemd-run", f"--unit={unit}", "--collect",
-        f"--uid={user}", f"--gid={group}", "--property=KillMode=control-group",
-        "--property=TimeoutStopSec=20s",
-    )
+    argv = _systemd_run_prefix(unit)
+    argv.extend(["--property=KillMode=control-group", "--property=TimeoutStopSec=20s"])
     if kind == "loop":
         argv.extend([
             "--property=Restart=on-failure",
@@ -1652,7 +1677,7 @@ def _wait_for_worker_start(repo: str, worker_unit: str) -> tuple[dict | None, st
         if now >= next_status_check:
             try:
                 _, service_state = _run(
-                    ["systemctl", "is-active", f"{worker_unit}.service"],
+                    _systemctl_argv("is-active", f"{worker_unit}.service"),
                     timeout=SYSTEMCTL_CHECK_TIMEOUT,
                 )
             except LoopError as exc:
@@ -1667,7 +1692,7 @@ def _stop_failed_worker(repo: str) -> str:
     unit = f"{unit_name(repo)}.service"
     try:
         _, state = _run(
-            ["systemctl", "is-active", unit], timeout=SYSTEMCTL_CHECK_TIMEOUT
+            _systemctl_argv("is-active", unit), timeout=SYSTEMCTL_CHECK_TIMEOUT
         )
     except LoopError as exc:
         return f"; could not check worker service: {exc}"
@@ -1677,7 +1702,7 @@ def _stop_failed_worker(repo: str) -> str:
         return f"; could not confirm worker service state ({state or 'no output'})"
     try:
         rc, output = _run(
-            _sudo_argv("systemctl", "stop", unit), timeout=SYSTEMCTL_STOP_TIMEOUT
+            _systemctl_argv("stop", unit), timeout=SYSTEMCTL_STOP_TIMEOUT
         )
     except LoopError as exc:
         return f"; could not stop worker service: {exc}"
@@ -1728,7 +1753,7 @@ def start_loop(
         return False, f"skip {repo}: another start request is active"
     try:
         rc, _ = _run(
-            ["systemctl", "is-active", "--quiet", f"{worker_unit}.service"],
+            _systemctl_argv("is-active", "--quiet", f"{worker_unit}.service"),
             timeout=3.0,
         )
         if rc == 0:
@@ -2827,6 +2852,8 @@ def _request_handoff(
 
 def stop_loop(repo: str, *, force: bool = False, grace: float = HANDOFF_GRACE_S) -> str:
     repo = validate_repo(repo)
+    # Check before the Herdr calls below: they start the server and prompt the agent.
+    _require_loop_user()
     lock = _lock_file(repo)
     try:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
@@ -2868,11 +2895,11 @@ def stop_loop(repo: str, *, force: bool = False, grace: float = HANDOFF_GRACE_S)
                 repo, metadata, "handoff_wait", outcome=handoff_outcome,
                 grace_seconds=grace,
             )
-        _, state = _run(["systemctl", "is-active", f"{unit_name(repo)}.service"], timeout=SYSTEMCTL_CHECK_TIMEOUT)
+        _, state = _run(_systemctl_argv("is-active", f"{unit_name(repo)}.service"), timeout=SYSTEMCTL_CHECK_TIMEOUT)
         stop_exit_code = 0
         if state in {"active", "activating", "deactivating"}:
             rc, output = _run(
-                _sudo_argv("systemctl", "stop", f"{unit_name(repo)}.service"),
+                _systemctl_argv("stop", f"{unit_name(repo)}.service"),
                 timeout=SYSTEMCTL_STOP_TIMEOUT,
             )
             if rc:
@@ -3327,7 +3354,7 @@ def recover() -> list[str]:
             or not Path(prompt_file).is_file()
         ):
             continue
-        rc, _ = _run(["systemctl", "is-active", "--quiet", f"{unit_name(repo)}.service"], timeout=3.0)
+        rc, _ = _run(_systemctl_argv("is-active", "--quiet", f"{unit_name(repo)}.service"), timeout=3.0)
         if rc == 0:
             continue
         command = _lupin_command(
@@ -3391,7 +3418,7 @@ def schedule_once(
     if not repos:
         raise LoopError("at least one repo is required for a one-off run")
     when_value, relative = _event_time(when)
-    user = _loop_user()
+    _require_loop_user()
     identifier = hashlib.sha256(f"{time.time_ns()}:{os.getpid()}:{repos}".encode()).hexdigest()[:16]
     entry = {
         "id": identifier,
@@ -3411,11 +3438,8 @@ def schedule_once(
     os.chmod(path, 0o640)
     unit = f"lupin-once-{identifier}"
     command = _lupin_command("once-fire", "--id", identifier)
-    group = os.environ.get("LUPIN_LOOP_GROUP", "users")
-    argv = _sudo_argv(
-        "systemd-run", f"--unit={unit}", "--collect",
-        f"--uid={user}", f"--gid={group}", "--timer-property=AccuracySec=1s",
-    )
+    argv = _systemd_run_prefix(unit)
+    argv.append("--timer-property=AccuracySec=1s")
     if relative:
         argv.append(f"--on-active={when_value}")
     else:
@@ -3471,13 +3495,13 @@ _TIMER_TRIGGER_RESET = (
 def schedule_local(args: list[str]) -> str:
     """Show or change the recurring systemd timer."""
     if not args or args == ["show"]:
-        rc, output = _run(["systemctl", "list-timers", "delegation-loop.timer", "--no-pager"], timeout=10.0)
+        rc, output = _run(_systemctl_argv("list-timers", "delegation-loop.timer", "--no-pager"), timeout=10.0)
         if rc:
             raise LoopError(output or "could not read delegation-loop.timer")
         return output
     if args == ["pause"] or args == ["resume"]:
         action = "stop" if args[0] == "pause" else "start"
-        rc, output = _run(_sudo_argv("systemctl", action, "delegation-loop.timer"), timeout=20.0)
+        rc, output = _run(_systemctl_argv(action, "delegation-loop.timer"), timeout=20.0)
         if rc:
             raise LoopError(output or f"could not {args[0]} delegation-loop.timer")
         return f"{args[0]}d delegation-loop.timer"
@@ -3507,11 +3531,11 @@ def schedule_local(args: list[str]) -> str:
         raise LoopError("usage: lupin schedule [show|first <when> every <interval>|cal <expression>]")
     dropin.parent.mkdir(parents=True, exist_ok=True, mode=0o750)
     dropin.write_text(content, encoding="utf-8")
-    rc, output = _run(_sudo_argv("systemctl", "daemon-reload"), timeout=20.0)
+    rc, output = _run(_systemctl_argv("daemon-reload"), timeout=20.0)
     if rc:
         raise LoopError(output or "systemd daemon-reload failed")
     rc, output = _run(
-        _sudo_argv("systemctl", "restart", "delegation-loop.timer"), timeout=20.0
+        _systemctl_argv("restart", "delegation-loop.timer"), timeout=20.0
     )
     if rc:
         raise LoopError(output or "could not restart delegation-loop.timer")

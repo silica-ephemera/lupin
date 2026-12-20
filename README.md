@@ -1,5 +1,7 @@
 # lupin
 
+[![CI](https://github.com/silica-ephemera/lupin/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/silica-ephemera/lupin/actions/workflows/ci.yml)
+
 Lupin runs coding-agent loops on a group of machines (a fleet). It has 4 jobs:
 
 1. **Routing.** It picks a model and an effort level for a task. It uses Claude,
@@ -12,6 +14,72 @@ Lupin runs coding-agent loops on a group of machines (a fleet). It has 4 jobs:
 > **Status:** Early software. Many defaults and data files are specific to the
 > owner's fleet. Read [Known limits](#known-limits) before you install it.
 
+![The Overview page of the Lupin dashboard. It shows 3 live loops, the next run, quota use, and recent updates.](docs/images/dashboard.png)
+
+The Overview page of the dashboard (`lupin serve`). All names and numbers in
+this picture are made up.
+
+## How it works
+
+Lupin does not write code. It starts coding agents. It also keeps their shared
+state, so the agents do not do the same task twice.
+
+```mermaid
+flowchart LR
+    trigger["Timer,<br/>dashboard button,<br/>or command"]
+    redis[("Redis<br/>queue, claims,<br/>ledger, quota")]
+    worker["Worker machine<br/>(lupin agent)<br/>runs a loop in<br/>a Herdr workspace"]
+    github["GitHub"]
+    owner(["Owner"])
+
+    trigger -->|1| redis
+    redis -->|"2, 3"| worker
+    worker -->|"4, 6"| redis
+    worker -->|5| github
+    owner -->|7| github
+```
+
+The number on each arrow is the step number in this list:
+
+1. A timer, a dashboard button, or a command starts a run. `lupin fleet-run`
+   picks one online worker for each enabled repo. It puts a signed command in
+   the Redis queue.
+2. `lupin agent` on that worker reads the command.
+3. `lupin agent` starts a loop in a Herdr workspace.
+4. The loop claims an issue. It asks `lupin route` for a provider and an effort
+   level.
+5. The loop, or an agent that it starts, works in a separate Git worktree. It
+   pushes a branch and opens a pull request.
+6. The loop writes a handoff to the ledger.
+7. The owner reviews the pull request and merges it. A loop never merges.
+
+The dashboard (`lupin serve`) reads Redis and GitHub. It shows the loops, the
+machines, and the handoffs.
+
+## Terms
+
+- **Loop.** A coding agent that Lupin starts for one repo. It ranks the open
+  issues. It does the work, or gives it to other agents. The result is a pull
+  request.
+- **Claim.** A lock on one issue or pull request. It keeps two loops from doing
+  the same work. It is a Redis key. It ends after 10 minutes, unless the loop
+  renews it.
+- **Quest.** A group of issues that one machine works on together.
+- **Ledger.** A shared log of events in a repo, for example handoffs. It is in
+  Redis. `lupin ledger read` shows it.
+- **Tier.** A level of model choices. `lupin route` uses tier 0 for small tasks
+  (`size-xs`, `size-s`) and tier 1 for all other tasks. A tier is an ordered
+  list of provider and effort choices.
+- **Slot.** A named limit on how many callers use a resource at the same time.
+  `lupin acquire` takes a slot. `lupin release` gives it back. For example, one
+  loop at a time can work on one repo.
+- **Herdr.** A terminal program that runs and shows many agents at once
+  ([herdr.dev](https://herdr.dev)). Each loop runs in its own Herdr workspace.
+  `lupin attach` opens it.
+- **omp.** The Oh My Pi coding agent
+  ([source](https://github.com/can1357/oh-my-pi)). A loop can use it in place of
+  Claude Code.
+
 ## Requirements
 
 | Item | Necessary for | Notes |
@@ -21,16 +89,74 @@ Lupin runs coding-agent loops on a group of machines (a fleet). It has 4 jobs:
 | `gh` (GitHub CLI), `git` | `gh`: claims, roadmap, dashboard. `git`: loops, roadmap. | The Nix package adds both to `PATH`. |
 | systemd (Linux) | Loop workers, timers | Not available on macOS. |
 | Herdr | Loop workers | The Lupin package adds it to `PATH`. Set `LUPIN_HERDR_BIN` to use another binary. |
-| `omp` | OMP loops, some quota data | The default adds it to `PATH` from a pinned input. `without-omp` saves about 228 MiB. Install `omp` separately for OMP tasks. |
+| `omp` | OMP loops, some quota data | Not in the default package. The `with-omp` package adds it to `PATH` from a pinned input. See [Choose a package](#choose-a-package). |
+| Chromium (Linux) | Screenshots in periodic debriefs | Not in the default package. The `with-chromium` package adds it to `PATH`. Without it, a debrief lists each missing screenshot and the reason. |
 
 ## Install
 
-Run Lupin one time without installing it: `nix run github:OWNER/REPO -- --help`.
-Replace `OWNER/REPO` with the owner and repository name of the Lupin flake. To
-build it from a checkout, run `nix build .`, then `./result/bin/lupin --help`.
+Run Lupin one time without installing it:
+`nix run github:silica-ephemera/lupin -- --help`. To build it from a checkout,
+run `nix build .`, then `./result/bin/lupin --help`.
 
 To install it on a NixOS or nix-darwin machine, add this flake as an input. Add
 `packages.<system>.default` to `environment.systemPackages`.
+
+For the steps to set up a fleet, read [docs/install.md](docs/install.md). For
+every setting, read [docs/configuration.md](docs/configuration.md).
+
+### Choose a package
+
+The default package is small. On its `PATH`, it has `gh`, `git`, `tmux`, and
+Herdr. On Linux, it also has systemd. It has no Chromium and no `omp`.
+
+- Chromium is a web browser. Lupin runs it without a window to take screenshots
+  of the dashboard for periodic debriefs. Only Linux packages have it.
+- `omp` runs OMP loops.
+
+To add Chromium, `omp`, or both, use another package. Each line runs the
+package one time:
+
+```sh
+nix run github:silica-ephemera/lupin#with-chromium -- --help
+nix run github:silica-ephemera/lupin#with-omp -- --help
+nix run github:silica-ephemera/lupin#with-chromium-and-omp -- --help
+```
+
+To install one of them, use its name in place of `default` in
+`packages.<system>.default`. For the NixOS module, see
+[NixOS module](#nixos-module).
+
+A dry run shows what Nix would build and download. It builds nothing. This
+command runs one on an empty Nix store, with only `cache.nixos.org` as the
+binary cache. Replace `with-omp` with the package that you want. Add `--system
+x86_64-linux` to measure that system:
+
+```sh
+nix build --dry-run --no-link --store "$(mktemp -d)" \
+  --option substituters https://cache.nixos.org \
+  --option trusted-public-keys cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY= \
+  github:silica-ephemera/lupin#with-omp
+```
+
+The output has the lines `these N derivations will be built` and `these M
+paths will be fetched (D download, U unpacked)`. A derivation is one build
+step. Nix builds it on your machine, because the binary cache has no copy. The
+table shows these numbers for Linux. They change when `flake.lock` changes.
+
+| Package | System | Build steps | Download | Unpacked |
+| --- | --- | --- | --- | --- |
+| `default` | aarch64-linux | 42 | 360.6 MiB | 1.1 GiB |
+| `default` | x86_64-linux | 42 | 369.1 MiB | 1.1 GiB |
+| `with-chromium` | aarch64-linux | 42 | 800.1 MiB | 2.5 GiB |
+| `with-chromium` | x86_64-linux | 42 | 819.8 MiB | 2.5 GiB |
+| `with-omp` | aarch64-linux | 2004 | 993.5 MiB | 4.0 GiB |
+| `with-omp` | x86_64-linux | 2002 | 1014.3 MiB | 4.0 GiB |
+| `with-chromium-and-omp` | aarch64-linux | 2004 | 1.4 GiB | 5.3 GiB |
+| `with-chromium-and-omp` | x86_64-linux | 2002 | 1.4 GiB | 5.3 GiB |
+
+`cache.nixos.org` has no copy of `omp`. So Nix builds `omp` from source. This is
+why the `omp` packages need about 2,000 build steps. These builds also download
+source code from other servers. The Download column does not count that.
 
 ## Quick start
 
@@ -129,10 +255,18 @@ The module needs these secret files:
   read it.
 
 The default `serve.bind` is `127.0.0.1` and cannot be `0.0.0.0`. The default
-`serve.port` is 8788. The default package is the flake's
-`packages.<system>.default`. Without `fleetConfig`, the module writes
+`serve.port` is 8788. Without `fleetConfig`, the module writes
 `/etc/lupin/fleet.json` from the `redis` options. To use one file for several
 machines, set `fleetConfig` to that file.
+
+The default `package` is the flake's `packages.<system>.default`. It has no
+Chromium and no `omp`. To add them, set `package` to a package from
+[Choose a package](#choose-a-package). In this line, `inputs.lupin` is this
+flake, as an input of your host config:
+
+```nix
+services.lupin.package = inputs.lupin.packages.${pkgs.stdenv.hostPlatform.system}.with-omp;
+```
 
 The module writes no sudo rules. The loop user starts and stops its own units
 with `systemd-run --user` and `systemctl --user`. The module enables lingering
@@ -219,6 +353,8 @@ their own licenses.
 | File | Content |
 | --- | --- |
 | `AGENTS.md` | Agent and repository rules for work in this repo. |
+| `docs/install.md` | The steps to set up a fleet. |
+| `docs/configuration.md` | Every setting: environment variables, files, and defaults. |
 | `docs/user-guide.md` | User-facing command and state behavior. |
 | `docs/redis-schema.md` | Redis keys and their format. |
 | `docs/delegation-loop.md` | The loop policy for this repo. |

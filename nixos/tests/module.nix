@@ -4,8 +4,12 @@ let
   package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
   loopUid = 990;
 in
-pkgs.testers.nixosTest {
+pkgs.testers.runNixOSTest {
   name = "lupin-module";
+
+  # Use KVM when the builder has it. Without KVM, QEMU emulates the CPU.
+  # The test is then slower, but it still runs.
+  requiredFeatures.kvm = false;
 
   nodes.machine = { ... }: {
     imports = [ (import ../module.nix { inherit self; }) ];
@@ -33,7 +37,7 @@ pkgs.testers.nixosTest {
 
     environment.etc."lupin/github-token".text = "test-github-token";
     environment.etc."lupin/credentials.json".text = builtins.toJSON {
-      "gracecraft-software/lupin" = "/etc/lupin/github-token";
+      "silica-ephemera/lupin" = "/etc/lupin/github-token";
     };
 
     services.redis.servers.lupin = {

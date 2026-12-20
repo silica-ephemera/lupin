@@ -1,5 +1,7 @@
 # lupin
 
+[![CI](https://github.com/silica-ephemera/lupin/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/silica-ephemera/lupin/actions/workflows/ci.yml)
+
 Lupin runs coding-agent loops on a group of machines (a fleet). It has 4 jobs:
 
 1. **Routing.** It picks a model and an effort level for a task. It uses Claude,
@@ -11,6 +13,72 @@ Lupin runs coding-agent loops on a group of machines (a fleet). It has 4 jobs:
 
 > **Status:** Early software. Many defaults and data files are specific to the
 > owner's fleet. Read [Known limits](#known-limits) before you install it.
+
+![The Overview page of the Lupin dashboard. It shows 3 live loops, the next run, quota use, and recent updates.](docs/images/dashboard.png)
+
+The Overview page of the dashboard (`lupin serve`). All names and numbers in
+this picture are made up.
+
+## How it works
+
+Lupin does not write code. It starts coding agents. It also keeps their shared
+state, so the agents do not do the same task twice.
+
+```mermaid
+flowchart LR
+    trigger["Timer, dashboard<br/>button, or command"]
+    redis[("Redis<br/>queue, claims,<br/>ledger, quota")]
+    agent["Worker machine<br/>(lupin agent)"]
+    worker["Loop<br/>Claude Code or omp<br/>in a Herdr workspace"]
+    github["GitHub<br/>issues and<br/>pull requests"]
+    owner(["Owner"])
+
+    trigger -->|"1. send a<br/>signed command"| redis
+    redis -->|"2. read the<br/>command"| agent
+    agent -->|"3. start<br/>a loop"| worker
+    worker -->|"4. claim an issue,<br/>6. write a handoff"| redis
+    worker -->|"5. push a branch,<br/>open a pull request"| github
+    github -->|"7. review<br/>and merge"| owner
+```
+
+1. A timer, a dashboard button, or a command starts a run. `lupin fleet-run`
+   picks one online worker for each enabled repo. It puts a signed command in
+   the Redis queue.
+2. `lupin agent` on that worker reads the command.
+3. `lupin agent` starts a loop in a Herdr workspace.
+4. The loop claims an issue. It asks `lupin route` for a provider and an effort
+   level.
+5. The loop, or an agent that it starts, works in a separate Git worktree. It
+   pushes a branch and opens a pull request.
+6. The loop writes a handoff to the ledger.
+7. The owner reviews the pull request and merges it. A loop never merges.
+
+The dashboard (`lupin serve`) reads Redis and GitHub. It shows the loops, the
+machines, and the handoffs.
+
+## Terms
+
+- **Loop.** A coding agent that Lupin starts for one repo. It ranks the open
+  issues. It does the work, or gives it to other agents. The result is a pull
+  request.
+- **Claim.** A lock on one issue or pull request. It keeps two loops from doing
+  the same work. It is a Redis key. It ends after 10 minutes, unless the loop
+  renews it.
+- **Quest.** A group of issues that one machine works on together.
+- **Ledger.** A shared log of events in a repo, for example handoffs. It is in
+  Redis. `lupin ledger read` shows it.
+- **Tier.** A level of model choices. `lupin route` uses tier 0 for small tasks
+  (`size-xs`, `size-s`) and tier 1 for all other tasks. A tier is an ordered
+  list of provider and effort choices.
+- **Slot.** A named limit on how many callers use a resource at the same time.
+  `lupin acquire` takes a slot. `lupin release` gives it back. For example, one
+  loop at a time can work on one repo.
+- **Herdr.** A terminal program that runs and shows many agents at once
+  ([herdr.dev](https://herdr.dev)). Each loop runs in its own Herdr workspace.
+  `lupin attach` opens it.
+- **omp.** The Oh My Pi coding agent
+  ([source](https://github.com/can1357/oh-my-pi)). A loop can use it in place of
+  Claude Code.
 
 ## Requirements
 
@@ -25,12 +93,15 @@ Lupin runs coding-agent loops on a group of machines (a fleet). It has 4 jobs:
 
 ## Install
 
-Run Lupin one time without installing it: `nix run github:OWNER/REPO -- --help`.
-Replace `OWNER/REPO` with the owner and repository name of the Lupin flake. To
-build it from a checkout, run `nix build .`, then `./result/bin/lupin --help`.
+Run Lupin one time without installing it:
+`nix run github:silica-ephemera/lupin -- --help`. To build it from a checkout,
+run `nix build .`, then `./result/bin/lupin --help`.
 
 To install it on a NixOS or nix-darwin machine, add this flake as an input. Add
 `packages.<system>.default` to `environment.systemPackages`.
+
+For the steps to set up a fleet, read [docs/install.md](docs/install.md). For
+every setting, read [docs/configuration.md](docs/configuration.md).
 
 ## Quick start
 
@@ -218,6 +289,8 @@ their own licenses.
 | File | Content |
 | --- | --- |
 | `AGENTS.md` | Agent and repository rules for work in this repo. |
+| `docs/install.md` | The steps to set up a fleet. |
+| `docs/configuration.md` | Every setting: environment variables, files, and defaults. |
 | `docs/user-guide.md` | User-facing command and state behavior. |
 | `docs/redis-schema.md` | Redis keys and their format. |
 | `docs/delegation-loop.md` | The loop policy for this repo. |

@@ -1793,6 +1793,10 @@ def test_start_loop_gives_each_run_a_new_branch_in_its_own_worktree(
     assert no_upstream.returncode == 1  # The run branch does not track origin/main.
 
 
+# The nix sandbox can have no /bin/sh, so a shebang names the shell that PATH finds.
+SHEBANG = f"#!{shutil.which('sh') or '/bin/sh'}\n"
+
+
 def _codegraph_harness(
     monkeypatch, tmp_path: Path, make_checkout, *, index=True, ignored=True, installed=True, script=None
 ):
@@ -1819,8 +1823,8 @@ def _codegraph_harness(
     fake = tmp_path / "bin" / "codegraph"
     fake.parent.mkdir()
     fake.write_text(
-        script
-        or f'#!/bin/sh\necho "$@" >> "{calls}"\nmkdir -p "$3/.codegraph" && : > "$3/.codegraph/codegraph.db"\n',
+        SHEBANG
+        + (script or f'echo "$@" >> "{calls}"\nmkdir -p "$3/.codegraph" && : > "$3/.codegraph/codegraph.db"\n'),
         encoding="utf-8",
     )
     fake.chmod(0o755)
@@ -1882,9 +1886,9 @@ def test_start_loop_skips_the_codegraph_index_when_it_cannot_be_built(
 @pytest.mark.parametrize(
     "script, reason",
     [
-        ('#!/bin/sh\necho "starting" >&2\necho "out of memory" >&2\nexit 1\n', "out of memory"),
-        ("#!/bin/sh\nexit 3\n", "exit code 3"),
-        ("#!/bin/sh\nexec sleep 5\n", "TimeoutExpired"),
+        ('echo "starting" >&2\necho "out of memory" >&2\nexit 1\n', "out of memory"),
+        ("exit 3\n", "exit code 3"),
+        ("exec sleep 5\n", "TimeoutExpired"),
     ],
 )
 def test_start_loop_still_starts_when_the_codegraph_index_fails(

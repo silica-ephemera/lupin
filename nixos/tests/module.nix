@@ -3,8 +3,12 @@
 let
   package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
 in
-pkgs.testers.nixosTest {
+pkgs.testers.runNixOSTest {
   name = "lupin-module";
+
+  # Use KVM when the builder has it. Without KVM, QEMU emulates the CPU.
+  # The test is then slower, but it still runs.
+  requiredFeatures.kvm = false;
 
   nodes.machine = { ... }: {
     imports = [ (import ../module.nix { inherit self; }) ];

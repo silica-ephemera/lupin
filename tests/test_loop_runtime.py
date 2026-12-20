@@ -101,9 +101,8 @@ def test_root_caller_still_starts_the_unit_through_sudo(monkeypatch, tmp_path):
     monkeypatch.setattr(loop_runtime, "NIXOS_SUDO_WRAPPER", tmp_path / "missing-sudo")
     monkeypatch.setattr(loop_runtime, "CODE_DIR", tmp_path)
     monkeypatch.setattr(loop_runtime, "_service_environment", lambda: [])
-    real_uid = os.getuid()
-    # Any uid other than the loop user's makes this process a root caller.
-    monkeypatch.setattr(loop_runtime.os, "getuid", lambda: real_uid + 1)
+    monkeypatch.delenv("LUPIN_SYSTEMD_RUN", raising=False)
+    monkeypatch.setattr(loop_runtime, "_caller_uid", lambda: 0)
     launched = []
     monkeypatch.setattr(loop_runtime, "_run", lambda argv, **kwargs: launched.append(argv) or (0, ""))
 
@@ -130,8 +129,7 @@ def test_root_caller_uses_system_systemctl_and_sudo_only_to_change_a_unit(monkey
     monkeypatch.setenv("LUPIN_LOOP_USER", _current_user_name())
     monkeypatch.setattr(loop_runtime, "NIXOS_SUDO_WRAPPER", tmp_path / "missing-sudo")
     monkeypatch.delenv("LUPIN_SYSTEMD_RUN", raising=False)
-    real_uid = os.getuid()
-    monkeypatch.setattr(loop_runtime.os, "getuid", lambda: real_uid + 1)
+    monkeypatch.setattr(loop_runtime, "_caller_uid", lambda: 0)
 
     assert loop_runtime._systemctl_argv("is-active", "x") == ["systemctl", "is-active", "x"]
     assert loop_runtime._systemctl_argv("stop", "x", privileged=True) == [

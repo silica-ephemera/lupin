@@ -16,7 +16,7 @@
       forEachSystem = f: nixpkgs.lib.genAttrs systems f;
       mkLupin =
         pkgs:
-        withOmp:
+        { withChromium ? false, withOmp ? false }:
         pkgs.python315Packages.buildPythonApplication {
           pname = "lupin";
           # `pyproject.toml` is the only place the version is set.
@@ -31,9 +31,9 @@
           # `lupin serve` shells out to these fixed read-only probes and
           # runs them from PATH, so they belong on the wrapper's PATH.
           # `systemd` and `chromium` are Linux-only and this flake builds for darwin too.
-          # `chromium` takes the periodic debrief screenshots.
-          # `herdr` and `omp` are runtime tools used by Lupin; include them on
-          # the wrapper PATH. `LUPIN_HERDR_BIN` can select another Herdr binary.
+          # `herdr` is a runtime tool used by Lupin. `LUPIN_HERDR_BIN` can select another Herdr binary.
+          # `chromium` takes the periodic debrief screenshots. `omp` runs OMP loops.
+          # Both are large, so only the `with-*` packages add them.
           makeWrapperArgs = [
             "--prefix"
             "PATH"
@@ -47,7 +47,9 @@
               ]
               ++ nixpkgs.lib.optional withOmp
                 oh-my-pi.packages.${pkgs.stdenv.hostPlatform.system}.default
-              ++ nixpkgs.lib.optionals pkgs.stdenv.isLinux [ pkgs.systemd pkgs.chromium ]
+              ++ nixpkgs.lib.optionals pkgs.stdenv.isLinux (
+                [ pkgs.systemd ] ++ nixpkgs.lib.optional withChromium pkgs.chromium
+              )
             ))
           ];
           meta = {
@@ -68,8 +70,12 @@
           };
         in
         {
-          default = mkLupin pkgs true;
-          without-omp = mkLupin pkgs false;
+          default = mkLupin pkgs { };
+          with-chromium = mkLupin pkgs { withChromium = true; };
+          with-omp = mkLupin pkgs { withOmp = true; };
+          with-chromium-and-omp = mkLupin pkgs { withChromium = true; withOmp = true; };
+          # The same package as `with-chromium`. Existing flake references to this name keep working.
+          without-omp = mkLupin pkgs { withChromium = true; };
         }
       );
 
@@ -133,6 +139,11 @@
           } ''
             test -x "$package/bin/lupin"
             "$package/bin/lupin" --help >/dev/null
+            # The wrapper PATH of `default` must hold no Chromium and no `omp`.
+            if grep -Eq '/nix/store/[a-z0-9]{32}-(chromium|omp)-' "$package/bin/lupin"; then
+              echo 'default has Chromium or omp on its PATH' >&2
+              exit 1
+            fi
             mkdir source
             cp -R "$src"/. source/
             chmod -R u+w source

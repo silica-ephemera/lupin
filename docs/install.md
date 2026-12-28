@@ -17,9 +17,10 @@ Terms:
 
 ## Required tools
 
-The Lupin package puts `gh`, `git`, `tmux`, `herdr`, and `omp` on its own
-`PATH`. On Linux, it also adds `systemd` and `chromium`. The
-`without-omp` package does not add `omp`.
+The default Lupin package puts `gh`, `git`, `tmux`, and `herdr` on its own
+`PATH`. On Linux, it also adds `systemd`. It has no `omp` and no `chromium`.
+The `with-omp` package adds `omp`. The `with-chromium` package adds
+`chromium`, on Linux only. The `with-chromium-and-omp` package adds both.
 
 The repo records a minimum version only for Python. The last two columns
 are examples, not requirements:
@@ -35,7 +36,7 @@ are examples, not requirements:
 | Redis server | Coordinator | `redis-server --version` | No minimum is recorded. | not in the package (the pinned nixpkgs has 8.10.1) | not installed on that machine |
 | `gh` | Workers, dispatch machine | `gh --version` | No minimum is recorded. | 2.100.0 | 2.102.0 |
 | Herdr | Workers | `herdr --version` | No minimum is recorded. | 0.9.0 | 0.9.3 |
-| `omp` | Workers with OMP loops | `omp --version` | No minimum is recorded. | 18.8.6 | 18.10.4 |
+| `omp` | Workers with OMP loops | `omp --version` | No minimum is recorded. | 18.8.6 (`with-omp` only) | 18.10.4 |
 | `git` | Workers, dispatch machine | `git --version` | No minimum is recorded. | 2.55.0 | 2.55.0 |
 | systemd | Workers, dispatch machine | `systemctl --version` | No minimum is recorded. | 261.2 | 261.3 |
 <!-- markdownlint-enable MD013 -->
@@ -50,6 +51,8 @@ Notes:
 - A `claude` loop needs the Claude Code program on the worker. An `omp`
   loop needs `omp`. Herdr starts the agent with `herdr agent start --kind
   claude` or `--kind omp`.
+- Periodic debriefs take screenshots with `chromium`. Without it, a debrief
+  says that it has no screenshots, and why.
 
 ## Install Lupin
 
@@ -57,7 +60,9 @@ Do this step on each machine.
 
 1. Add this flake as an input of the host config.
 2. Add `packages.<system>.default` to `environment.systemPackages`. Use
-   `packages.<system>.without-omp` if the machine runs no OMP loops.
+   `packages.<system>.with-omp` if the machine runs OMP loops. Use
+   `packages.<system>.with-chromium` if debriefs need screenshots. Use
+   `packages.<system>.with-chromium-and-omp` for both.
 3. Rebuild the machine.
 4. Run `lupin --help` to check the install.
 

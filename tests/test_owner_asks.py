@@ -12,8 +12,8 @@ from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / "skills" / "delegation-loop" / "scripts" / "owner-asks.py"
 
-FAKE_GH = """#!/usr/bin/env python3
-import json, os, sys
+# The nix sandbox has no /usr/bin/env, so the shebang names this Python.
+FAKE_GH = f"#!{sys.executable}\n" + """import json, os, sys
 data = json.load(open(os.environ["FAKE_GH_DATA"]))
 args = sys.argv[1:]
 if args[:2] == ["pr", "list"]:

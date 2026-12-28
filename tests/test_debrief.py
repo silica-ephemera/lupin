@@ -885,8 +885,9 @@ def test_list_under_the_limit_gives_no_note():
 
 
 # Screenshot tests. The browser is off unless a test turns it on.
-GH_STUB = """#!/bin/sh
-# Stub gh for the screenshot tests. Prints fixed JSON.
+# The nix sandbox can have no /bin/sh, so a shebang names the shell that PATH finds.
+SHEBANG = f"#!{shutil.which('sh') or '/bin/sh'}\n"
+GH_STUB = SHEBANG + """# Stub gh for the screenshot tests. Prints fixed JSON.
 case "$*" in
   "repo view"*) echo '{"nameWithOwner": "acme/widgets"}' ;;
   *"--state merged"*) echo '[{"number": 11, "title": "Shipped feature", "mergedAt": "2026-10-10T09:00:00Z", "mergeCommit": {"oid": "bbbbbbb2222"}}]' ;;
@@ -1002,7 +1003,7 @@ def fake_browser(tmp_path: Path, monkeypatch):
 
     def install(body: str) -> Path:
         script = bin_dir / FAKE_BROWSER
-        script.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+        script.write_text(SHEBANG + body, encoding="utf-8")
         script.chmod(0o755)
         return script
 

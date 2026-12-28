@@ -606,7 +606,8 @@ in. Run `cd <checkout>` first. To test a reviewed commit, run `git archive <sha>
 Commands in docs and skills must work for any user of this tool. Use
 `OWNER/REPO` for the repo, `origin` for the upstream remote, and `<checkout>`
 for a path. Do not put a real owner name or machine path in a command. Prose may
-name this repo.
+name this repo. One exception: the install command in `README.md` names this
+repo, so a reader can run it as it is.
 
 ## Pull requests, review, and handoff
 
@@ -731,21 +732,23 @@ develop`. The start command replaces inherited `LUPIN_REDIS_*` values with
    after it starts, ask it for the result. If it has none, write that on the
    issue or the PR. Start it with `Loop:`. Then stop the worker. The
    `delegation-loop` skill shows how to ask a worker (`herdr agent prompt`).
-6. **File environment problems in the issue tracker.** The tracker is
-   `gracecraft/ghostbook.nix`. The old name, `gracecraft/nix`, redirects there.
-   On a host where `GH_TOKEN` cannot read the tracker, use the `gracecraft`
-   account for that command. Pass the token inline:
+6. **File environment problems in the issue tracker.** An environment problem
+   is a missing package, a broken path, or a manual step. The owner names the
+   tracker repo (`TRACKER`, in the form `OWNER/REPO`) and the GitHub account for
+   it (`ACCOUNT`) in the owner's machine notes. On a host where `GH_TOKEN`
+   cannot read the tracker, use the token of that account for that command.
+   Pass the token inline:
 
    ```sh
-   GH_TOKEN="$(gh auth token --user oazise)" gh issue create \
-     --repo gracecraft/ghostbook.nix \
+   GH_TOKEN="$(gh auth token --user ACCOUNT)" gh issue create \
+     --repo TRACKER \
      --label environment --title "<machine>: <problem>" --body-file -
    ```
 
    If `gh` cannot write, log the problem in the ledger:
 
    ```sh
-   lupin ledger append gracecraft/ghostbook.nix --event env-friction \
+   lupin ledger append TRACKER --event env-friction \
      --summary "<problem>"
    ```
 

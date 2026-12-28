@@ -8,6 +8,7 @@ a clean keyspace via `flush_redis` instead of a fresh server.
 from __future__ import annotations
 
 import os
+import pwd
 import socket
 import subprocess
 import time
@@ -307,13 +308,16 @@ def clean_lupin_env(monkeypatch, tmp_path):
     """Remove LUPIN_* settings and keep loop state in this test's directory.
 
     Without this fixture, a test can connect to the shared Redis server or
-    write to the live loop state directory. Tests can set values they need
-    after the fixture runs.
+    write to the live loop state directory. The loop user is the user that
+    runs the tests. So no test depends on the USER of the caller, which a Nix
+    build or a CI job can leave unset. Tests can set values they need after
+    the fixture runs.
     """
     for name in [key for key in os.environ if key.startswith("LUPIN_")]:
         monkeypatch.delenv(name)
     monkeypatch.setenv("LUPIN_BACKEND", "local")
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg-state"))
+    monkeypatch.setenv("USER", pwd.getpwuid(os.getuid()).pw_name)
 
     from lupin import loop_runtime
 

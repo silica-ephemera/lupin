@@ -96,8 +96,8 @@ goes to upstream `main`. In this repo:
    review.
 9. Priority order, each cycle: (1) `main` green, (2) review and fix open PRs,
    (3) new issues, from the current `epic` only. A `P0` issue starts at once.
-   At most 5 loop PRs are open. Pace spend with `lupin quota` before each
-   dispatch. Post a report only for a state change, not a progress tick.
+   Pace spend with `lupin quota` before each dispatch. Post a report only for a
+   state change, not a progress tick.
    Check periodically for merged PRs and make sure to PULL so subsequent workers
    are not working with outdated main. 
 

@@ -115,10 +115,8 @@ approved PR that waits for the owner does not block the loop. A sync merges
 newest commit on the PR branch). A sync with resolved conflicts needs a new
 review.
 
-At most 5 loop PRs may be open. When 5 are open, do not open a new PR. Review
-and fix the open PRs first. Keep small new work on a pushed branch until the
-count is below 5. Do not wait for the owner on a choice that you can undo. Make
-the choice and record it in the PR.
+Do not wait for the owner on a choice that you can undo. Make the choice and
+record it in the PR.
 
 When a repo has many open Dependabot PRs, start one subagent to combine them
 into one PR. Give that PR high priority.
